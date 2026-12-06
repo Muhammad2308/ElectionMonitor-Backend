@@ -100,6 +100,8 @@ class RolesAndPermissionsSeeder extends Seeder
             'incidents.update',
             'assignments.view',
             'assignments.manage',
+            'users.view',
+            'users.create',
             'observers.view',
             'gis.view',
             'notifications.view',

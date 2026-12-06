@@ -14,10 +14,8 @@ class StorePollingUnitSubmissionRequest extends FormRequest
             return false;
         }
 
-        return $user->can('polling-units.submit')
-            || $user->can('polling-units.review')
-            || in_array($user->role_type, ['cybernet_superadmin', 'national_master_admin', 'state_master_admin', 'state_admin', 'observer'])
-            || $user->status === 'active';
+        return $user->status === 'active'
+            && ($user->can('polling-units.submit') || $user->can('polling-units.review'));
     }
 
     public function rules(): array

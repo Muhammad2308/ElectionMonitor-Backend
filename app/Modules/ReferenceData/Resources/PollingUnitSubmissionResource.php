@@ -27,12 +27,20 @@ class PollingUnitSubmissionResource extends JsonResource
                 'name'      => $this->pollingUnit->name,
                 'latitude'  => $this->pollingUnit->latitude !== null ? (float) $this->pollingUnit->latitude : null,
                 'longitude' => $this->pollingUnit->longitude !== null ? (float) $this->pollingUnit->longitude : null,
+                'ward_name' => $this->pollingUnit->ward?->name,
+                'lga_name'  => $this->pollingUnit->ward?->lga?->name,
             ]),
-            'ward'                     => $this->whenLoaded('ward', fn () => [
-                'id'       => $this->ward->id,
-                'name'     => $this->ward->name,
-                'lga_name' => $this->ward->lga?->name,
-            ]),
+            'ward'                     => $this->when(
+                $this->relationLoaded('ward') || $this->relationLoaded('pollingUnit'),
+                function () {
+                    $ward = $this->ward ?? ($this->relationLoaded('pollingUnit') ? $this->pollingUnit?->ward : null);
+                    return $ward ? [
+                        'id'       => $ward->id,
+                        'name'     => $ward->name,
+                        'lga_name' => $ward->lga?->name,
+                    ] : null;
+                }
+            ),
             'submitter'                => $this->whenLoaded('submitter', fn () => [
                 'id'        => $this->submitter->id,
                 'name'      => $this->submitter->name,

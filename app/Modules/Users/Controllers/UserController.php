@@ -6,8 +6,12 @@ use App\Http\Controllers\Controller;
 use App\Models\User;
 use App\Modules\Authentication\Resources\UserResource;
 use App\Modules\Audit\Models\ActivityLog;
+use App\Modules\Authorization\GeographicScope;
+use App\Modules\Assignments\Models\AdminLgaAssignment;
 use App\Modules\Inbox\Services\InboxService;
+use App\Modules\ReferenceData\Models\Lga;
 use App\Services\UserCodeGenerator;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -24,16 +28,53 @@ class UserController extends Controller
         return $user->role_type === 'cybernet_superadmin' || $user->hasRole('cybernet_superadmin');
     }
 
+    private function scopeManagedUsers(Builder $query, User $admin): Builder
+    {
+        $isSuper = $this->isSuperAdmin($admin);
+        $adminRole = $admin->role_type ?? $admin->getRoleNames()->first();
+        if (!$isSuper && $admin->tenant_id !== null) {
+            $query->where('tenant_id', $admin->tenant_id);
+        }
+
+        if (in_array($adminRole, ['state_admin', 'state_master_admin'], true)) {
+            abort_if($admin->state_id === null || $admin->tenant_id === null, 403, 'Your account must be assigned to a state tenant.');
+            $query->where('state_id', $admin->state_id);
+        }
+
+        if ($adminRole === 'state_admin') {
+            $lgaIds = app(GeographicScope::class)->assignedLgaIds($admin) ?? collect();
+            $query->where('role_type', 'observer')->where(function ($observers) use ($admin, $lgaIds) {
+                $observers->where('supervisor_id', $admin->id);
+                if ($lgaIds->isNotEmpty()) {
+                    $observers->orWhereIn('lga_id', $lgaIds)
+                        ->orWhereHas('assignments.pollingUnit.ward', fn ($wards) => $wards->whereIn('lga_id', $lgaIds));
+                }
+            });
+        }
+
+        return $query;
+    }
+
     public function index(Request $request)
     {
         $admin = $request->user();
         abort_unless($this->isSuperAdmin($admin) || $admin->can('users.view'), 403);
 
-        $query = User::with('state')->withCount(['incidents', 'assignments', 'checkIns']);
+        $adminRole = $admin->role_type ?? $admin->getRoleNames()->first();
+        // Enforce tenant, state, and sub-admin LGA scope server-side.
+        $query = $this->scopeManagedUsers(User::with(['state', 'lga']), $admin);
 
-        // Scope to tenant if not superadmin
-        if (!$this->isSuperAdmin($admin) && $admin->tenant_id !== null) {
-            $query->where('tenant_id', $admin->tenant_id);
+        if ($adminRole === 'state_admin') {
+            $lgaIds = app(GeographicScope::class)->assignedLgaIds($admin) ?? collect();
+            $query->withCount([
+                'incidents as incidents_count' => fn ($incidents) => $incidents->whereHas('pollingUnit.ward', fn ($wards) => $wards->whereIn('lga_id', $lgaIds)),
+                'assignments as assignments_count' => fn ($assignments) => $assignments
+                    ->whereHas('pollingUnit.ward', fn ($wards) => $wards->whereIn('lga_id', $lgaIds))
+                    ->whereDate('election_date', '>=', now()->toDateString()),
+                'checkIns as check_ins_count' => fn ($checkIns) => $checkIns->whereHas('pollingUnit.ward', fn ($wards) => $wards->whereIn('lga_id', $lgaIds)),
+            ]);
+        } else {
+            $query->withCount(['incidents', 'assignments', 'checkIns']);
         }
 
         if ($request->filled('role')) {
@@ -48,7 +89,7 @@ class UserController extends Controller
             $query->where('status', $request->string('status'));
         }
 
-        if ($request->filled('state_id')) {
+        if ($request->filled('state_id') && !in_array($adminRole, ['state_admin', 'state_master_admin'], true)) {
             $query->where('state_id', $request->integer('state_id'));
         }
 
@@ -76,12 +117,36 @@ class UserController extends Controller
             'phone'    => ['nullable', 'string', 'max:30'],
             'password' => ['required', 'string', 'min:8'],
             'state_id' => ['nullable', 'integer', 'exists:states,id'],
+            'lga_id'   => ['nullable', 'integer', 'exists:lgas,id', Rule::requiredIf(in_array($request->input('role'), ['observer', 'state_admin'], true))],
             'role'     => ['required', 'string', Rule::in(self::TENANT_ROLES)],
+            'contestant_registration_id' => [Rule::requiredIf($request->input('role') === 'observer'), 'nullable', 'integer', 'exists:contestant_registrations,id'],
         ]);
 
+        $adminRole = $admin->role_type ?? $admin->getRoleNames()->first();
         if (!$isSuper) {
-            $allowedRoles = $admin->hasRole('state_admin') ? ['observer'] : ['observer', 'state_admin', 'state_master_admin'];
+            $allowedRoles = $adminRole === 'state_admin' ? ['observer'] : ['observer', 'state_admin', 'state_master_admin'];
             abort_unless(in_array($data['role'], $allowedRoles, true), 403, 'Your role cannot create this account type.');
+        }
+
+        if ($data['role'] === 'observer') {
+            abort_unless(in_array($adminRole, ['state_admin', 'state_master_admin'], true), 403, 'Observers can only be created by their state administrators.');
+            abort_if($admin->tenant_id === null || $admin->state_id === null, 403, 'A state tenant context is required.');
+            $eligible = DB::table('contestant_registrations')
+                ->where('id', $data['contestant_registration_id'])
+                ->where('tenant_id', $admin->tenant_id)
+                ->where('state_id', $admin->state_id)
+                ->where('status', 'active')
+                ->where('payment_status', 'confirmed')
+                ->exists();
+            abort_unless($eligible, 403, 'Observers may be added only under an active paid contestant registration.');
+        }
+
+        if (in_array($adminRole, ['state_admin', 'state_master_admin'], true)) {
+            abort_if($admin->state_id === null || $admin->tenant_id === null, 403, 'Your account must be assigned to a state tenant.');
+            if (isset($data['state_id']) && (int) $data['state_id'] !== (int) $admin->state_id) {
+                throw ValidationException::withMessages(['state_id' => ['You can only create users in your state.']]);
+            }
+            $data['state_id'] = $admin->state_id;
         }
 
         // Determine tenant & state
@@ -93,6 +158,13 @@ class UserController extends Controller
                 ->join('organisations as o', 'o.id', '=', 't.organisation_id')
                 ->where('t.id', $admin->tenant_id)
                 ->first(['t.id', 't.state_id', 't.organisation_id', 'o.short_code']);
+            if (in_array($adminRole, ['state_admin', 'state_master_admin'], true)) {
+                abort_if(!$tenant, 403, 'Your state tenant could not be found.');
+            }
+            if (in_array($adminRole, ['state_admin', 'state_master_admin'], true)
+                && $tenant && (int) $tenant->state_id !== (int) $admin->state_id) {
+                abort(403, 'Your tenant is not configured for your assigned state.');
+            }
             $stateId = $tenant->state_id ?? $stateId;
         } else {
             // Platform admin creating user
@@ -101,19 +173,35 @@ class UserController extends Controller
             if ($stateId) {
                 $tenant = (clone $tenantQuery)->where('t.state_id', $stateId)->first(['t.id', 't.state_id', 't.organisation_id', 'o.short_code']);
             }
-            if (!$tenant) {
-                $tenant = $tenantQuery->first(['t.id', 't.state_id', 't.organisation_id', 'o.short_code']);
-            }
+            // Platform-created state users must be tied to the explicitly
+            // requested state's tenant; never silently place them in another party.
         }
 
         if ($stateId === null) {
-            $stateId = $tenant?->state_id ?? DB::table('states')->value('id');
+            $stateId = $tenant?->state_id;
         }
 
-        $tenantId = $tenant?->id ?? 1;
-        $orgId = $tenant?->organisation_id ?? 1;
-        $shortCode = $tenant?->short_code ?? 'EIP';
-        $stateCode = DB::table('states')->where('id', $stateId)->value('iso_code') ?? 'NG';
+        if (!empty($data['lga_id'])) {
+            $lga = Lga::query()->findOrFail($data['lga_id']);
+            if ((int) $lga->state_id !== (int) $stateId) {
+                throw ValidationException::withMessages(['lga_id' => ['The selected LGA must belong to the selected state.']]);
+            }
+            if ($adminRole === 'state_admin') {
+                $canUseLga = app(GeographicScope::class)->applyToLgas(Lga::query(), $admin)->whereKey($lga->id)->exists();
+                abort_unless($canUseLga, 403, 'You can only create an observer in an LGA assigned to you.');
+            }
+            if ($data['role'] === 'state_admin') {
+                abort_unless($adminRole === 'state_master_admin', 403, 'Only your state master admin can create an LGA sub-admin.');
+            }
+        }
+
+        abort_unless($tenant !== null && $stateId !== null, 422, 'No active tenant is configured for this state. Register the paid contestant deployment first.');
+
+        $tenantId = (int) $tenant->id;
+        $orgId = (int) $tenant->organisation_id;
+        $shortCode = $tenant->short_code;
+        $stateCode = DB::table('states')->where('id', $stateId)->value('iso_code');
+        abort_unless($stateCode !== null, 422, 'The selected state has no valid state code.');
 
         $user = DB::transaction(function () use ($data, $tenantId, $orgId, $shortCode, $stateId, $stateCode, $admin) {
             $user = User::create([
@@ -122,6 +210,7 @@ class UserController extends Controller
                 'phone'    => $data['phone'] ?? null,
                 'password' => Hash::make($data['password']),
                 'state_id' => $stateId,
+                'lga_id'   => $data['lga_id'] ?? null,
                 'status'   => 'active',
             ]);
 
@@ -130,6 +219,7 @@ class UserController extends Controller
             $user->forceFill([
                 'tenant_id'       => $tenantId,
                 'organisation_id' => $orgId,
+                'contestant_registration_id' => $data['role'] === 'observer' ? $data['contestant_registration_id'] : null,
                 'role_type'       => $data['role'],
                 'user_code'       => UserCodeGenerator::generate($tenantId, $shortCode, $stateCode, $data['role']),
                 'supervisor_id'   => $supervisorId,
@@ -138,6 +228,14 @@ class UserController extends Controller
 
             setPermissionsTeamId($tenantId);
             $user->assignRole($data['role']);
+
+            if ($data['role'] === 'state_admin' && !empty($data['lga_id'])) {
+                abort_unless((int) $admin->tenant_id === (int) $tenantId, 403, 'The state master admin must share the tenant to assign this LGA.');
+                AdminLgaAssignment::query()->updateOrCreate(
+                    ['tenant_id' => $tenantId, 'user_id' => $user->id, 'lga_id' => $data['lga_id']],
+                    ['assigned_by' => $admin->id, 'is_active' => true, 'assigned_at' => now()]
+                );
+            }
             setPermissionsTeamId($admin->tenant_id ?? 0);
 
             return $user;
@@ -157,7 +255,7 @@ class UserController extends Controller
             // Inbox notification is non-fatal
         }
 
-        return response()->json(['message' => 'User created.', 'user' => new UserResource($user->load('state'))], 201);
+        return response()->json(['message' => 'User created.', 'user' => new UserResource($user->load(['state', 'lga']))], 201);
     }
 
     public function show(string $id)
@@ -165,7 +263,7 @@ class UserController extends Controller
         $admin = request()->user();
         abort_unless($this->isSuperAdmin($admin) || $admin->can('users.view'), 403);
 
-        $user = User::with('state')->withCount(['incidents', 'assignments', 'checkIns'])->findOrFail($id);
+        $user = $this->scopeManagedUsers(User::with(['state', 'lga'])->withCount(['incidents', 'assignments', 'checkIns']), $admin)->findOrFail($id);
 
         return new UserResource($user);
     }
@@ -175,7 +273,7 @@ class UserController extends Controller
         $admin = $request->user();
         abort_unless($this->isSuperAdmin($admin) || $admin->can('users.update'), 403);
 
-        $user = User::findOrFail($id);
+        $user = $this->scopeManagedUsers(User::query(), $admin)->findOrFail($id);
 
         $data = $request->validate([
             'name'     => ['sometimes', 'string', 'max:255'],
@@ -183,6 +281,14 @@ class UserController extends Controller
             'phone'    => ['nullable', 'string', 'max:30'],
             'state_id' => ['nullable', 'integer', 'exists:states,id'],
         ]);
+
+        $adminRole = $admin->role_type ?? $admin->getRoleNames()->first();
+        if (in_array($adminRole, ['state_admin', 'state_master_admin'], true)) {
+            if (array_key_exists('state_id', $data) && (int) $data['state_id'] !== (int) $admin->state_id) {
+                throw ValidationException::withMessages(['state_id' => ['You can only keep users in your state.']]);
+            }
+            $data['state_id'] = $admin->state_id;
+        }
 
         $old = $user->only(array_keys($data));
         $user->update($data);
@@ -197,7 +303,7 @@ class UserController extends Controller
         $admin = request()->user();
         abort_unless($this->isSuperAdmin($admin) || $admin->can('users.delete'), 403);
 
-        $user = User::findOrFail($id);
+        $user = $this->scopeManagedUsers(User::query(), $admin)->findOrFail($id);
         $user->delete();
 
         ActivityLog::record('user.deleted', 'User', (string) $id);
@@ -210,7 +316,7 @@ class UserController extends Controller
         $admin = request()->user();
         abort_unless($this->isSuperAdmin($admin) || $admin->can('users.suspend'), 403);
 
-        $user = User::findOrFail($id);
+        $user = $this->scopeManagedUsers(User::query(), $admin)->findOrFail($id);
         $newStatus = $user->status === 'suspended' ? 'active' : 'suspended';
         $user->update(['status' => $newStatus]);
 
@@ -228,7 +334,7 @@ class UserController extends Controller
             'role' => ['required', 'string', 'exists:roles,name'],
         ]);
 
-        $user = User::findOrFail($id);
+        $user = $this->scopeManagedUsers(User::query(), $admin)->findOrFail($id);
         $user->syncRoles([$data['role']]);
         $user->update(['role_type' => $data['role']]);
 

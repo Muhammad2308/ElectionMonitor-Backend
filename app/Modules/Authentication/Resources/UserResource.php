@@ -9,8 +9,8 @@ class UserResource extends JsonResource
 {
     public function toArray(Request $request): array
     {
-        $roleName = $this->role_type 
-            ?? $this->getRoleNames()->first() 
+        $roleName = $this->role_type
+            ?? $this->getRoleNames()->first()
             ?? $this->roles()->pluck('name')->first();
 
         $roleNames = $this->getRoleNames();
@@ -26,8 +26,12 @@ class UserResource extends JsonResource
             'phone'             => $this->phone,
             'state_id'          => $this->state_id,
             'state_name'        => $this->state?->name,
-            'status'            => $this->status,
-            'role'              => $roleName,
+            'lga_id'            => $this->lga_id,
+            'lga_name'          => $this->lga?->name,
+            'status'               => $this->status,
+            'must_change_password' => (bool) $this->must_change_password,
+            'email_verified'       => $this->email_verified_at !== null,
+            'role'                 => $roleName,
             'role_type'         => $this->role_type ?? $roleName,
             'roles'             => $roleNames,
             'incidents_count'   => $this->whenCounted('incidents'),

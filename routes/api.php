@@ -20,6 +20,8 @@ use App\Modules\Roles\Controllers\PermissionController;
 use App\Modules\Dashboard\Controllers\DashboardController;
 use App\Modules\Inbox\Controllers\InboxController;
 use App\Modules\Elections\Controllers\ElectionScheduleController;
+use App\Modules\Elections\Controllers\SuperAdminElectionController;
+use App\Modules\Authentication\Controllers\StateAdminInvitationController;
 
 /*
 |--------------------------------------------------------------------------
@@ -32,6 +34,7 @@ Route::prefix('v1')->group(function () {
     // ── Public ───────────────────────────────────────────────────────
     Route::post('/auth/login', [AuthController::class, 'login']);
     Route::post('/auth/google', [GoogleAuthController::class, 'login']);
+    Route::post('/auth/accept-state-admin-invitation', [StateAdminInvitationController::class, 'accept']);
     Route::get('/geography/states',      [GeographyController::class, 'states']);
     Route::get('/geography/categories',  [GeographyController::class, 'categories']);
     Route::match(['get', 'post'], '/system/sync', [\App\Http\Controllers\SystemMaintenanceController::class, 'sync']);
@@ -41,6 +44,7 @@ Route::prefix('v1')->group(function () {
 
         // Auth
         Route::post('/auth/logout', [AuthController::class, 'logout']);
+        Route::post('/auth/change-initial-password', [AuthController::class, 'changeInitialPassword']);
 
         // Geography (state-scoped)
         Route::prefix('geography')->group(function () {
@@ -84,6 +88,7 @@ Route::prefix('v1')->group(function () {
             Route::get('/',        [AssignmentController::class, 'index']);
             Route::post('/',       [AssignmentController::class, 'store']);
             Route::post('/bulk',   [AssignmentController::class, 'bulk']);
+            Route::post('/{id}/respond', [AssignmentController::class, 'respond']);
             Route::delete('/{id}', [AssignmentController::class, 'destroy']);
         });
 
@@ -140,6 +145,15 @@ Route::prefix('v1')->group(function () {
 
         // Elections
         Route::get('/elections/upcoming', [ElectionScheduleController::class, 'upcoming']);
+        Route::get('/elections/catalog', [SuperAdminElectionController::class, 'catalog']);
+        Route::get('/elections/schedules', [SuperAdminElectionController::class, 'schedules']);
+        Route::post('/elections/schedules', [SuperAdminElectionController::class, 'storeSchedule']);
+        Route::get('/elections/admin-options', [SuperAdminElectionController::class, 'options']);
+        Route::post('/elections/organisation-deployments', [SuperAdminElectionController::class, 'storeOrganisationDeployment']);
+        Route::get('/elections/state-admin-invitations', [SuperAdminElectionController::class, 'invitations']);
+        Route::post('/elections/state-admin-invitations', [SuperAdminElectionController::class, 'storeInvitation']);
+        Route::post('/elections/state-admins', [SuperAdminElectionController::class, 'provisionStateAdmin']);
+        Route::post('/elections/state-admin-invitations/{id}/resend', [SuperAdminElectionController::class, 'resendInvitation']);
 
         // Notifications
         Route::prefix('notifications')->group(function () {

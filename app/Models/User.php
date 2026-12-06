@@ -18,6 +18,8 @@ class User extends Authenticatable
         'email',
         'password',
         'state_id',
+        'contestant_registration_id',
+        'lga_id',
         'device_id',
         'phone',
         'status',
@@ -32,15 +34,21 @@ class User extends Authenticatable
     protected function casts(): array
     {
         return [
-            'email_verified_at' => 'datetime',
-            'last_login_at'     => 'datetime',
-            'password'          => 'hashed',
+            'email_verified_at'    => 'datetime',
+            'last_login_at'        => 'datetime',
+            'password'             => 'hashed',
+            'must_change_password' => 'boolean',
         ];
     }
 
     public function state()
     {
         return $this->belongsTo(State::class);
+    }
+
+    public function lga()
+    {
+        return $this->belongsTo(\App\Modules\ReferenceData\Models\Lga::class);
     }
 
     public function incidents()
@@ -51,6 +59,28 @@ class User extends Authenticatable
     public function assignments()
     {
         return $this->hasMany(\App\Modules\Assignments\Models\ObserverAssignment::class, 'observer_id');
+    }
+
+    public function contestantRegistration()
+    {
+        return $this->belongsTo(\App\Modules\Elections\Models\ContestantRegistration::class);
+    }
+
+    /** LGAs this user is currently authorized to administer. */
+    public function adminLgaAssignments()
+    {
+        return $this->hasMany(\App\Modules\Assignments\Models\AdminLgaAssignment::class, 'user_id');
+    }
+
+    public function assignedLgas()
+    {
+        return $this->belongsToMany(
+            \App\Modules\ReferenceData\Models\Lga::class,
+            'admin_lga_assignments',
+            'user_id',
+            'lga_id'
+        )->withPivot(['tenant_id', 'assigned_by', 'platform_assigned_by', 'is_active', 'assigned_at'])
+            ->wherePivot('is_active', true);
     }
 
     public function checkIns()

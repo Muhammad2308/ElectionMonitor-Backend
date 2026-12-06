@@ -7,41 +7,81 @@ use App\Modules\Incidents\Models\IncidentMedia;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use App\Models\User;
+use App\Modules\Inbox\Services\InboxService;
 
 class IncidentReportingService
 {
     public function report(array $data, $user): Incident
     {
         return DB::transaction(function () use ($data, $user) {
-            return Incident::create([
+            $incident = Incident::create([
                 'id'              => $data['id'] ?? Str::uuid()->toString(),
+                'tenant_id'       => $user->tenant_id,
                 'reporter_id'     => $user->id,
                 'polling_unit_id' => $data['polling_unit_id'],
+                'election_schedule_id' => $data['election_schedule_id'] ?? null,
                 'category_id'     => $data['category_id'],
                 'severity'        => $data['severity'] ?? 'medium',
                 'status'          => 'open',
                 'description'     => $data['description'] ?? null,
                 'latitude'        => $data['latitude'] ?? null,
                 'longitude'       => $data['longitude'] ?? null,
+                'location_accuracy_m' => $data['location_accuracy_m'] ?? null,
+                'captured_at' => $data['captured_at'] ?? $data['incident_time'] ?? now(),
+                'synced_at' => now(),
                 'incident_time'   => $data['incident_time'] ?? now(),
                 'sync_status'     => 'synced',
             ]);
+
+            $lgaId = DB::table('polling_units as pu')
+                ->join('wards as w', 'w.id', '=', 'pu.ward_id')
+                ->where('pu.id', $data['polling_unit_id'])
+                ->value('w.lga_id');
+            $admins = User::query()
+                ->where('tenant_id', $user->tenant_id)
+                ->where('state_id', $user->state_id)
+                ->where('status', 'active')
+                ->where(function ($scope) use ($lgaId, $user) {
+                    $scope->where('role_type', 'state_master_admin');
+                    if ($lgaId !== null) {
+                        $scope->orWhere(function ($lgaAdmins) use ($lgaId, $user) {
+                            $lgaAdmins->where('role_type', 'state_admin')->whereHas('adminLgaAssignments', function ($assignment) use ($lgaId, $user) {
+                                $assignment->where('tenant_id', $user->tenant_id)->where('lga_id', $lgaId)->where('is_active', true);
+                            });
+                        });
+                    }
+                })
+                ->get();
+            foreach ($admins as $admin) {
+                app(InboxService::class)->notify(
+                    $admin,
+                    'New election incident report',
+                    "Observer {$user->name} submitted an incident for polling unit {$data['polling_unit_id']}.",
+                    ['type' => 'incident_reported', 'incident_id' => $incident->id, 'polling_unit_id' => $data['polling_unit_id'], 'election_schedule_id' => $data['election_schedule_id'] ?? null],
+                    'high'
+                );
+            }
+            return $incident;
         });
     }
 
     public function storeMedia(Incident $incident, $file, string $type = 'image'): IncidentMedia
     {
-        $path = $file->store("incidents/{$incident->id}", 'public');
-
-        return IncidentMedia::create([
-            'id'           => Str::uuid()->toString(),
-            'incident_id'  => $incident->id,
-            'storage_path' => $path,
-            'mime_type'    => $file->getMimeType(),
-            'size_bytes'   => $file->getSize(),
-            // sha256 (not md5) for evidence-integrity checking, computed
-            // from the uploaded file itself.
-            'sha256'       => hash_file('sha256', $file->getRealPath()),
-        ]);
+        $path = $file->store("tenants/{$incident->tenant_id}/incidents/{$incident->id}", 'private');
+        try {
+            return DB::transaction(fn () => IncidentMedia::create([
+                'id' => Str::uuid()->toString(),
+                'tenant_id' => $incident->tenant_id,
+                'incident_id' => $incident->id,
+                'storage_path' => $path,
+                'mime_type' => $file->getMimeType(),
+                'size_bytes' => $file->getSize(),
+                'sha256' => hash_file('sha256', $file->getRealPath()),
+            ]));
+        } catch (\Throwable $exception) {
+            Storage::disk('private')->delete($path);
+            throw $exception;
+        }
     }
 }

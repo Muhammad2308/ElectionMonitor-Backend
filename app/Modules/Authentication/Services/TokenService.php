@@ -31,6 +31,12 @@ class TokenService
             ]);
         }
 
+        if ($user->status === 'pending') {
+            throw ValidationException::withMessages([
+                'email' => ['Accept your invitation and verify your email before signing in.'],
+            ]);
+        }
+
         return $user;
     }
 }

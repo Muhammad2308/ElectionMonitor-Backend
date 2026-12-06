@@ -7,14 +7,21 @@ use App\Modules\ReferenceData\Models\State;
 use App\Modules\ReferenceData\Models\Lga;
 use App\Modules\ReferenceData\Models\Ward;
 use App\Modules\ReferenceData\Models\PollingUnit;
+use App\Modules\Incidents\Models\IncidentCategory;
 use App\Modules\ReferenceData\Models\PollingUnitSubmission;
 use App\Modules\ReferenceData\Resources\PollingUnitResource;
+use App\Modules\Authorization\GeographicScope;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 
 class GeographyController extends Controller
 {
+    public function categories()
+    {
+        return response()->json(IncidentCategory::query()->orderBy('name')->get());
+    }
+
     public function states()
     {
         return response()->json(State::all());
@@ -25,9 +32,12 @@ class GeographyController extends Controller
         $user = $request->user();
         $query = Lga::query();
 
-        $stateId = $request->input('state_id') ?: ($user && $user->state_id ? $user->state_id : null);
-        if ($stateId) {
-            $query->where('state_id', $stateId);
+        if ($user && in_array($user->role_type, ['state_master_admin', 'state_admin'], true)) {
+            app(GeographicScope::class)->applyToLgas($query, $user);
+        } elseif ($request->filled('state_id')) {
+            $query->where('state_id', $request->integer('state_id'));
+        } elseif ($user?->state_id) {
+            $query->where('state_id', $user->state_id);
         }
 
         return response()->json($query->orderBy('name')->get());
@@ -46,6 +56,10 @@ class GeographyController extends Controller
             });
         }
 
+        if ($user && in_array($user->role_type, ['state_master_admin', 'state_admin'], true)) {
+            app(GeographicScope::class)->applyToWards($query, $user);
+        }
+
         return response()->json($query->orderBy('name')->get());
     }
 
@@ -56,7 +70,9 @@ class GeographyController extends Controller
 
         // Scope to state
         $stateId = $request->input('state_id') ?: ($user && $user->state_id ? $user->state_id : null);
-        if ($stateId) {
+        if ($user && in_array($user->role_type, ['state_master_admin', 'state_admin', 'observer'], true)) {
+            app(GeographicScope::class)->applyToPollingUnits($query, $user);
+        } elseif ($stateId) {
             $query->whereHas('ward.lga', function ($q) use ($stateId) {
                 $q->where('state_id', $stateId);
             });
@@ -105,7 +121,9 @@ class GeographyController extends Controller
         $stateId = $request->input('state_id') ?: ($user && $user->state_id ? $user->state_id : null);
 
         $puQuery = PollingUnit::query();
-        if ($stateId) {
+        if ($user && in_array($user->role_type, ['state_master_admin', 'state_admin', 'observer'], true)) {
+            app(GeographicScope::class)->applyToPollingUnits($puQuery, $user);
+        } elseif ($stateId) {
             $puQuery->whereHas('ward.lga', fn ($q) => $q->where('state_id', $stateId));
         }
 
@@ -115,10 +133,19 @@ class GeographyController extends Controller
 
         $pendingSubmissions = 0;
         if ($user && $user->tenant_id) {
-            $pendingSubmissions = PollingUnitSubmission::query()
+            $subQuery = PollingUnitSubmission::query()
                 ->where('tenant_id', $user->tenant_id)
-                ->where('status', 'pending')
-                ->count();
+                ->where('status', 'pending');
+
+            if ($user->role_type === 'state_admin') {
+                $lgaIds = app(GeographicScope::class)->assignedLgaIds($user) ?? collect();
+                $subQuery->where(function ($sub) use ($lgaIds) {
+                    $sub->whereHas('pollingUnit.ward', fn ($q) => $q->whereIn('lga_id', $lgaIds))
+                        ->orWhereHas('ward', fn ($q) => $q->whereIn('lga_id', $lgaIds));
+                });
+            }
+
+            $pendingSubmissions = $subQuery->count();
         }
 
         return response()->json([
@@ -142,7 +169,11 @@ class GeographyController extends Controller
             'image'       => ['nullable', 'file', 'mimes:jpeg,png,webp,jpg', 'max:10240'],
         ]);
 
-        $pu = PollingUnit::with('ward.lga')->findOrFail($id);
+        $puQuery = PollingUnit::with('ward.lga');
+        if (in_array($user->role_type, ['state_master_admin', 'state_admin', 'observer'], true)) {
+            app(GeographicScope::class)->applyToPollingUnits($puQuery, $user);
+        }
+        $pu = $puQuery->findOrFail($id);
 
         // Security check: state admin can only register PUs within their state
         if ($user->state_id && $pu->ward?->lga?->state_id !== $user->state_id) {
@@ -164,7 +195,8 @@ class GeographyController extends Controller
         if ($request->hasFile('image')) {
             $file = $request->file('image');
             $tenantId = $user->tenant_id ?? 0;
-            $path = $file->store("tenants/{$tenantId}/polling_units/{$pu->id}", 'private');
+            $disk = config('filesystems.disks.private') ? 'private' : 'local';
+            $path = $file->store("tenants/{$tenantId}/polling_units/{$pu->id}", $disk);
             $updates['image_path'] = $path;
         }
 
@@ -181,11 +213,16 @@ class GeographyController extends Controller
         $user = $request->user();
         $pu = PollingUnit::findOrFail($id);
 
-        if (!$pu->image_path || !Storage::disk('private')->exists($pu->image_path)) {
+        $disk = config('filesystems.disks.private') ? 'private' : 'local';
+        $activeDisk = ($pu->image_path && Storage::disk($disk)->exists($pu->image_path)) 
+            ? $disk 
+            : (($pu->image_path && Storage::disk('local')->exists($pu->image_path)) ? 'local' : null);
+
+        if (!$pu->image_path || !$activeDisk) {
             abort(404, 'Polling unit image not found.');
         }
 
-        $mime = Storage::disk('private')->mimeType($pu->image_path) ?? 'image/jpeg';
-        return Storage::disk('private')->response($pu->image_path, null, ['Content-Type' => $mime]);
+        $mime = Storage::disk($activeDisk)->mimeType($pu->image_path) ?? 'image/jpeg';
+        return Storage::disk($activeDisk)->response($pu->image_path, null, ['Content-Type' => $mime]);
     }
 }

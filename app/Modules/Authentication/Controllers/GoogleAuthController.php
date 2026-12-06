@@ -86,6 +86,12 @@ class GoogleAuthController extends Controller
             ]);
         }
 
+        if ($user->status === 'pending') {
+            throw ValidationException::withMessages([
+                'email' => ['Accept your invitation and verify your email before signing in.'],
+            ]);
+        }
+
         if ($isNewUser) {
             $user->assignRole('observer');
         }
