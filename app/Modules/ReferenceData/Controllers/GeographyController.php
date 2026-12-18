@@ -32,7 +32,12 @@ class GeographyController extends Controller
         $user = $request->user();
         $query = Lga::query();
 
-        if ($user && in_array($user->role_type, ['state_master_admin', 'state_admin'], true)) {
+        if ($user?->role_type === 'state_admin' && $request->boolean('for_observer_assignment')) {
+            // A State Admin can appoint observers anywhere in their own state.
+            // This opt-in is used only by the observer creation form; other
+            // geography screens keep their normal assigned-LGA restrictions.
+            $query->where('state_id', $user->state_id);
+        } elseif ($user && in_array($user->role_type, ['state_master_admin', 'state_admin'], true)) {
             app(GeographicScope::class)->applyToLgas($query, $user);
         } elseif ($request->filled('state_id')) {
             $query->where('state_id', $request->integer('state_id'));
@@ -70,7 +75,20 @@ class GeographyController extends Controller
 
         // Scope to state
         $stateId = $request->input('state_id') ?: ($user && $user->state_id ? $user->state_id : null);
-        if ($user && in_array($user->role_type, ['state_master_admin', 'state_admin', 'observer'], true)) {
+
+        // A state admin appointing an observer may cover any polling unit in
+        // their state, not just their own assigned LGAs. This opt-in mirrors
+        // the `for_observer_assignment` flag used by the LGA lookup so the
+        // assignment dialog is scoped to the whole state.
+        $wholeStateAssignment = $request->boolean('for_observer_assignment')
+            && $user
+            && in_array($user->role_type, ['state_master_admin', 'state_admin'], true);
+
+        if ($wholeStateAssignment && $stateId) {
+            $query->whereHas('ward.lga', function ($q) use ($stateId) {
+                $q->where('state_id', $stateId);
+            });
+        } elseif ($user && in_array($user->role_type, ['state_master_admin', 'state_admin', 'observer', 'party_agent', 'lga_agent', 'ward_agent'], true)) {
             app(GeographicScope::class)->applyToPollingUnits($query, $user);
         } elseif ($stateId) {
             $query->whereHas('ward.lga', function ($q) use ($stateId) {
@@ -121,7 +139,7 @@ class GeographyController extends Controller
         $stateId = $request->input('state_id') ?: ($user && $user->state_id ? $user->state_id : null);
 
         $puQuery = PollingUnit::query();
-        if ($user && in_array($user->role_type, ['state_master_admin', 'state_admin', 'observer'], true)) {
+        if ($user && in_array($user->role_type, ['state_master_admin', 'state_admin', 'observer', 'party_agent', 'lga_agent', 'ward_agent'], true)) {
             app(GeographicScope::class)->applyToPollingUnits($puQuery, $user);
         } elseif ($stateId) {
             $puQuery->whereHas('ward.lga', fn ($q) => $q->where('state_id', $stateId));
@@ -136,6 +154,17 @@ class GeographyController extends Controller
             $subQuery = PollingUnitSubmission::query()
                 ->where('tenant_id', $user->tenant_id)
                 ->where('status', 'pending');
+
+            // Keep the badge count aligned with the review queue. The queue is
+            // scoped to the reviewer's state for both state master admins and
+            // LGA admins; tenant-only counting can show a false badge when a
+            // tenant has submissions in more than one state.
+            if (in_array($user->role_type, ['state_master_admin', 'state_admin'], true)) {
+                $subQuery->where(function ($scope) use ($user) {
+                    $scope->whereHas('pollingUnit.ward.lga', fn ($q) => $q->where('state_id', $user->state_id))
+                        ->orWhereHas('ward.lga', fn ($q) => $q->where('state_id', $user->state_id));
+                });
+            }
 
             if ($user->role_type === 'state_admin') {
                 $lgaIds = app(GeographicScope::class)->assignedLgaIds($user) ?? collect();
@@ -170,7 +199,7 @@ class GeographyController extends Controller
         ]);
 
         $puQuery = PollingUnit::with('ward.lga');
-        if (in_array($user->role_type, ['state_master_admin', 'state_admin', 'observer'], true)) {
+        if (in_array($user->role_type, ['state_master_admin', 'state_admin', 'observer', 'party_agent', 'lga_agent', 'ward_agent'], true)) {
             app(GeographicScope::class)->applyToPollingUnits($puQuery, $user);
         }
         $pu = $puQuery->findOrFail($id);

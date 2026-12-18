@@ -51,6 +51,10 @@ class RolesAndPermissionsSeeder extends Seeder
             'polling-units.submit',
             'polling-units.review',
 
+            // Election results (EC08) capture & verification
+            'results.submit',
+            'results.review',
+
             // GIS
             'gis.view',
 
@@ -88,8 +92,37 @@ class RolesAndPermissionsSeeder extends Seeder
             'incidents.create',
             'observers.check-in',
             'polling-units.submit',
+            'results.submit',
             'notifications.view',
         ]);
+
+        // 1b. Party Agent — a field operative with the same capabilities as an
+        // observer. User::isObserverLike() treats both roles identically.
+        $partyAgent = Role::firstOrCreate(['name' => 'party_agent', 'guard_name' => 'web']);
+        $partyAgent->syncPermissions([
+            'incidents.view',
+            'incidents.create',
+            'observers.check-in',
+            'polling-units.submit',
+            'results.submit',
+            'notifications.view',
+        ]);
+
+        // 1c. LGA Agent & Ward Agent — field operatives with the same
+        // capabilities as an observer. User::isObserverLike() treats them
+        // identically; the distinct role_type keeps them reportable/coded.
+        $fieldAgentPermissions = [
+            'incidents.view',
+            'incidents.create',
+            'observers.check-in',
+            'polling-units.submit',
+            'results.submit',
+            'notifications.view',
+        ];
+        foreach (['lga_agent', 'ward_agent'] as $agentRole) {
+            Role::firstOrCreate(['name' => $agentRole, 'guard_name' => 'web'])
+                ->syncPermissions($fieldAgentPermissions);
+        }
 
         // 2. State Admin
         $stateAdmin = Role::firstOrCreate(['name' => 'state_admin', 'guard_name' => 'web']);
@@ -108,6 +141,8 @@ class RolesAndPermissionsSeeder extends Seeder
             'reports.view',
             'polling-units.submit',
             'polling-units.review',
+            'results.submit',
+            'results.review',
         ]);
 
         // 3. State Master Admin
@@ -137,6 +172,8 @@ class RolesAndPermissionsSeeder extends Seeder
             'audit.view',
             'polling-units.submit',
             'polling-units.review',
+            'results.submit',
+            'results.review',
         ]);
 
         // 4. National Master Admin
@@ -167,6 +204,8 @@ class RolesAndPermissionsSeeder extends Seeder
             'audit.view',
             'polling-units.submit',
             'polling-units.review',
+            'results.submit',
+            'results.review',
         ]);
 
         // 5. Cybernet Superadmin
@@ -184,6 +223,8 @@ class RolesAndPermissionsSeeder extends Seeder
             'users.assign-role',
             'polling-units.submit',
             'polling-units.review',
+            'results.submit',
+            'results.review',
             'audit.view',
         ]);
 

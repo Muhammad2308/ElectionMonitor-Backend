@@ -23,14 +23,6 @@ class DemoDataSeeder extends Seeder
             return;
         }
 
-        // Give a handful of polling units real coordinates (Abuja-area jitter) so the map has pins.
-        foreach ($pollingUnits as $pu) {
-            $pu->update([
-                'latitude'  => 9.05 + (mt_rand(-500, 500) / 10000),
-                'longitude' => 7.49 + (mt_rand(-500, 500) / 10000),
-            ]);
-        }
-
         $categoryIds = IncidentCategory::pluck('id');
         $severities = ['low', 'medium', 'high', 'critical'];
         $statuses = ['open', 'investigating', 'resolved'];
@@ -58,7 +50,9 @@ class DemoDataSeeder extends Seeder
             ]);
 
             // Most observers have checked in; a couple are silent (no check-in).
-            if ($i % 5 !== 0) {
+            // Seed location telemetry only when this polling unit already has
+            // verified coordinates. Never invent coordinates for official data.
+            if ($i % 5 !== 0 && $pu->latitude !== null && $pu->longitude !== null) {
                 ObserverCheckIn::create([
                     'user_id'          => $observer->id,
                     'polling_unit_id'  => $pu->id,

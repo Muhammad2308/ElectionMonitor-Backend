@@ -29,6 +29,41 @@ class PollingUnitSubmissionService
     ];
 
     /**
+     * Find an accepted observer assignment for the polling unit tied to an active/scheduled election for the observer's state.
+     */
+    private function findActiveAcceptedAssignment(User $observer, int $pollingUnitId): ?ObserverAssignment
+    {
+        $tenantScope = DB::table('tenants')->where('id', $observer->tenant_id)->value('scope');
+
+        return ObserverAssignment::query()
+            ->where('observer_assignments.tenant_id', $observer->tenant_id)
+            ->where('observer_assignments.observer_id', $observer->id)
+            ->where('observer_assignments.polling_unit_id', $pollingUnitId)
+            ->where('observer_assignments.status', 'accepted')
+            ->whereNotNull('observer_assignments.election_schedule_id')
+            ->whereExists(function ($query) use ($observer, $tenantScope) {
+                $query->selectRaw('1')
+                    ->from('election_schedules as s')
+                    ->whereColumn('s.id', 'observer_assignments.election_schedule_id')
+                    ->whereIn('s.status', ['scheduled', 'active'])
+                    ->where(function ($time) {
+                        $time->where('s.ends_at', '>=', now())
+                            ->orWhere(function ($fallback) {
+                                $fallback->whereNull('s.ends_at')->where('s.starts_at', '>=', now());
+                            });
+                    })
+                    ->where(function ($state) use ($observer, $tenantScope) {
+                        $state->where('s.state_id', $observer->state_id);
+                        if ($tenantScope === 'national') {
+                            $state->orWhereNull('s.state_id');
+                        }
+                    });
+            })
+            ->orderBy('observer_assignments.election_date')
+            ->first();
+    }
+
+    /**
      * @param  list<UploadedFile>  $photos
      */
     public function submit(User $observer, array $data, array $photos): PollingUnitSubmission
@@ -42,23 +77,18 @@ class PollingUnitSubmissionService
         }
         $tenantId = (int) $observer->tenant_id;
 
+        $activeAssignment = null;
+
         if ($data['submission_type'] === PollingUnitSubmission::TYPE_COORDINATES) {
             $pollingUnit = PollingUnit::with('ward.lga')->findOrFail($data['polling_unit_id']);
             $this->assertInState($observer, $pollingUnit->ward?->lga?->state_id, 'polling_unit_id');
 
-            if ($observer->role_type === 'observer') {
-                $hasActiveAssignment = ObserverAssignment::query()
-                    ->where('tenant_id', $tenantId)
-                    ->where('observer_id', $observer->id)
-                    ->where('polling_unit_id', $pollingUnit->id)
-                    ->where('status', 'accepted')
-                    ->whereNotNull('election_schedule_id')
-                    ->whereDate('election_date', '>=', now()->toDateString())
-                    ->exists();
+            if ($observer->isObserverLike()) {
+                $activeAssignment = $this->findActiveAcceptedAssignment($observer, $pollingUnit->id);
 
-                if (!$hasActiveAssignment) {
+                if (!$activeAssignment) {
                     throw ValidationException::withMessages([
-                        'polling_unit_id' => ['You must have an active assignment to submit coordinates for this polling unit.'],
+                        'polling_unit_id' => ['You must have an accepted assignment tied to an active election schedule for this polling unit.'],
                     ]);
                 }
             } elseif (!$observer->can('polling-units.review')) {
@@ -85,7 +115,7 @@ class PollingUnitSubmissionService
                 throw new ConflictHttpException('You already have a pending submission for this polling unit.');
             }
         } else {
-            if ($observer->role_type === 'observer') {
+            if ($observer->isObserverLike()) {
                 throw ValidationException::withMessages([
                     'submission_type' => ['Observers may verify only an existing polling unit assigned for a registered election.'],
                 ]);
@@ -110,16 +140,9 @@ class PollingUnitSubmissionService
         $storedPaths = [];
 
         try {
-            return DB::transaction(function () use ($observer, $tenantId, $data, $distance, $photos, &$storedPaths) {
+            return DB::transaction(function () use ($observer, $tenantId, $data, $distance, $photos, &$storedPaths, $activeAssignment) {
                 $assignment = $data['submission_type'] === PollingUnitSubmission::TYPE_COORDINATES
-                    ? ObserverAssignment::query()->where('tenant_id', $tenantId)
-                        ->where('observer_id', $observer->id)
-                        ->where('polling_unit_id', $data['polling_unit_id'])
-                        ->where('status', 'accepted')
-                        ->whereNotNull('election_schedule_id')
-                        ->whereDate('election_date', '>=', now()->toDateString())
-                        ->orderBy('election_date')
-                        ->first()
+                    ? ($activeAssignment ?? $this->findActiveAcceptedAssignment($observer, (int) $data['polling_unit_id']))
                     : null;
                 $submission = PollingUnitSubmission::create([
                     'uuid'                     => (string) Str::uuid(),

@@ -3,6 +3,7 @@
 namespace App\Modules\Elections\Controllers;
 
 use App\Http\Controllers\Controller;
+use App\Events\ElectionScheduleSet;
 use App\Models\User;
 use App\Modules\Assignments\Models\AdminLgaAssignment;
 use App\Modules\Elections\Models\StateAdminInvitation;
@@ -139,6 +140,8 @@ class SuperAdminElectionController extends Controller
                 'updated_at' => now(),
             ]);
         });
+
+        ElectionScheduleSet::dispatch($id, $data['state_id'] ?? null, $admin->id);
 
         return response()->json([
             'message' => 'Election schedule created.',
@@ -510,14 +513,14 @@ class SuperAdminElectionController extends Controller
             $invitation = null;
 
             if ($user) {
-                $invitation = StateAdminInvitation::query()->where('user_id', $user->id)->lockForUpdate()->first();
-                $isReusablePendingInvite = $user->status === 'pending'
-                    && $user->role_type === 'state_admin'
-                    && (int) $user->tenant_id === (int) $tenant->id
-                    && $invitation?->status === 'pending';
-                if (! $isReusablePendingInvite) {
-                    throw ValidationException::withMessages(['email' => ['This email already belongs to an account. Use a new email or resolve its existing account first.']]);
+                // An existing account may be assigned as the State Admin for this
+                // deployment. Platform-wide administrators are protected so this
+                // flow can never demote them to a state-scoped role.
+                if (in_array($user->role_type, ['cybernet_superadmin', 'national_master_admin'], true)) {
+                    throw ValidationException::withMessages(['email' => ['This email belongs to a platform administrator and cannot be reassigned as a State Admin.']]);
                 }
+
+                $invitation = StateAdminInvitation::query()->where('user_id', $user->id)->lockForUpdate()->first();
 
                 $user->forceFill([
                     'name' => $data['name'],
@@ -527,7 +530,27 @@ class SuperAdminElectionController extends Controller
                     'status' => 'active',
                     'must_change_password' => true,
                     'email_verified_at' => null,
+                    'tenant_id' => $tenant->id,
+                    'organisation_id' => $tenant->organisation_id,
+                    'role_type' => 'state_admin',
+                    'user_code' => $user->user_code ?: UserCodeGenerator::generate((int) $tenant->id, $tenant->short_code, $state->iso_code, 'state_admin'),
                 ])->save();
+
+                setPermissionsTeamId((int) $tenant->id);
+                try {
+                    $user->assignRole('state_admin');
+                } finally {
+                    setPermissionsTeamId((int) ($admin->tenant_id ?? 0));
+                }
+
+                if (! $invitation) {
+                    $invitation = new StateAdminInvitation;
+                    $invitation->user_id = $user->id;
+                    $invitation->tenant_id = $tenant->id;
+                    $invitation->invited_by = $admin->id;
+                    $invitation->name = $data['name'];
+                    $invitation->email = $data['email'];
+                }
             } else {
                 $user = new User;
                 $user->forceFill([

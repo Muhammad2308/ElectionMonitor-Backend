@@ -40,10 +40,10 @@ class ReportController extends Controller
     {
         abort_unless($request->user()->can('reports.view'), 403);
 
-        $totalObservers = User::role('observer')->count();
-        $activeObservers = User::role('observer')->where('status', 'active')->count();
-        $checkedIn = User::role('observer')->whereHas('checkIns')->count();
-        $withIncidents = User::role('observer')->whereHas('incidents')->count();
+        $totalObservers = User::role(User::OBSERVER_ROLE_TYPES)->count();
+        $activeObservers = User::role(User::OBSERVER_ROLE_TYPES)->where('status', 'active')->count();
+        $checkedIn = User::role(User::OBSERVER_ROLE_TYPES)->whereHas('checkIns')->count();
+        $withIncidents = User::role(User::OBSERVER_ROLE_TYPES)->whereHas('incidents')->count();
 
         return response()->json([
             'total_observers'   => $totalObservers,
@@ -69,7 +69,7 @@ class ReportController extends Controller
             'coverage_percentage'  => $totalPollingUnits > 0
                 ? round(($coveredPollingUnits / $totalPollingUnits) * 100, 1)
                 : 0,
-            'total_observers'      => User::role('observer')->count(),
+            'total_observers'      => User::role(User::OBSERVER_ROLE_TYPES)->count(),
         ]);
     }
 }

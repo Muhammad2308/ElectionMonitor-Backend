@@ -57,7 +57,7 @@ class GeographicScope
 
     public function applyToPollingUnits(Builder $query, User $user): Builder
     {
-        if ($user->role_type === 'observer') {
+        if ($user->isObserverLike()) {
             return $query->whereHas('assignments', function (Builder $assignments) use ($user) {
                 $assignments->where('observer_id', $user->id)
                     ->where('tenant_id', $user->tenant_id)
@@ -74,7 +74,7 @@ class GeographicScope
     {
         $query->whereHas('pollingUnit', fn (Builder $units) => $this->applyToPollingUnits($units, $user));
 
-        if ($user->role_type === 'observer') {
+        if ($user->isObserverLike()) {
             $query->where('reporter_id', $user->id);
         }
 

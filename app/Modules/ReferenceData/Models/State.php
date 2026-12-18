@@ -17,4 +17,9 @@ class State extends Model
     {
         return $this->hasMany(\App\Models\User::class);
     }
+
+    public function constituencies()
+    {
+        return $this->hasMany(Constituency::class);
+    }
 }

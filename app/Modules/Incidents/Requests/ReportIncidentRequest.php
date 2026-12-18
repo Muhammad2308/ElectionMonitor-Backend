@@ -10,7 +10,7 @@ class ReportIncidentRequest extends FormRequest
     {
         return $this->user() !== null
             && $this->user()->status === 'active'
-            && $this->user()->role_type === 'observer'
+            && $this->user()->isObserverLike()
             && $this->user()->can('incidents.create');
     }
 

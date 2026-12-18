@@ -68,6 +68,15 @@ class IncidentReportingService
 
     public function storeMedia(Incident $incident, $file, string $type = 'image'): IncidentMedia
     {
+        $detectedMime = $file->getMimeType() ?: $file->getClientMimeType() ?: 'application/octet-stream';
+        $mimeType = match (true) {
+            $type === 'audio' && $detectedMime === 'video/webm' => 'audio/webm',
+            $type === 'audio' && $detectedMime === 'video/mp4' => 'audio/mp4',
+            $type === 'audio' && $detectedMime === 'application/ogg' => 'audio/ogg',
+            default => $detectedMime,
+        };
+        $sizeBytes = (int) $file->getSize();
+        $sha256 = hash_file('sha256', $file->getRealPath());
         $path = $file->store("tenants/{$incident->tenant_id}/incidents/{$incident->id}", 'private');
         try {
             return DB::transaction(fn () => IncidentMedia::create([
@@ -75,9 +84,9 @@ class IncidentReportingService
                 'tenant_id' => $incident->tenant_id,
                 'incident_id' => $incident->id,
                 'storage_path' => $path,
-                'mime_type' => $file->getMimeType(),
-                'size_bytes' => $file->getSize(),
-                'sha256' => hash_file('sha256', $file->getRealPath()),
+                'mime_type' => $mimeType,
+                'size_bytes' => $sizeBytes,
+                'sha256' => $sha256,
             ]));
         } catch (\Throwable $exception) {
             Storage::disk('private')->delete($path);

@@ -13,4 +13,19 @@ class ElectionSchedule extends Model
         'ends_at' => 'datetime',
         'accreditation_starts_at' => 'datetime',
     ];
+
+    public function election()
+    {
+        return $this->belongsTo(Election::class);
+    }
+
+    public function verifications()
+    {
+        return $this->hasMany(ElectionScheduleVerification::class, 'election_schedule_id');
+    }
+
+    public function contestantRegistrations()
+    {
+        return $this->hasMany(ContestantRegistration::class, 'election_schedule_id');
+    }
 }

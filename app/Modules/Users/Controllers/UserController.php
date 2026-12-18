@@ -20,7 +20,7 @@ use Illuminate\Validation\ValidationException;
 
 class UserController extends Controller
 {
-    private const TENANT_ROLES = ['observer', 'state_admin', 'state_master_admin', 'national_master_admin', 'cybernet_superadmin'];
+    private const TENANT_ROLES = ['observer', 'party_agent', 'state_admin', 'state_master_admin', 'national_master_admin', 'cybernet_superadmin'];
 
     private function isSuperAdmin(?User $user): bool
     {
@@ -43,7 +43,7 @@ class UserController extends Controller
 
         if ($adminRole === 'state_admin') {
             $lgaIds = app(GeographicScope::class)->assignedLgaIds($admin) ?? collect();
-            $query->where('role_type', 'observer')->where(function ($observers) use ($admin, $lgaIds) {
+            $query->whereIn('role_type', User::OBSERVER_ROLE_TYPES)->where(function ($observers) use ($admin, $lgaIds) {
                 $observers->where('supervisor_id', $admin->id);
                 if ($lgaIds->isNotEmpty()) {
                     $observers->orWhereIn('lga_id', $lgaIds)
@@ -78,10 +78,17 @@ class UserController extends Controller
         }
 
         if ($request->filled('role')) {
-            $roleFilter = $request->string('role');
+            // Accepts a single role or a comma-separated list (e.g.
+            // "observer,party_agent") so observer-equivalent roles can be
+            // fetched together.
+            $roleFilter = collect(explode(',', (string) $request->string('role')))
+                ->map(fn ($role) => trim($role))
+                ->filter()
+                ->values();
+
             $query->where(function ($q) use ($roleFilter) {
-                $q->where('role_type', $roleFilter)
-                  ->orWhereHas('roles', fn ($r) => $r->where('name', $roleFilter));
+                $q->whereIn('role_type', $roleFilter)
+                  ->orWhereHas('roles', fn ($r) => $r->whereIn('name', $roleFilter));
             });
         }
 
@@ -117,28 +124,32 @@ class UserController extends Controller
             'phone'    => ['nullable', 'string', 'max:30'],
             'password' => ['required', 'string', 'min:8'],
             'state_id' => ['nullable', 'integer', 'exists:states,id'],
-            'lga_id'   => ['nullable', 'integer', 'exists:lgas,id', Rule::requiredIf(in_array($request->input('role'), ['observer', 'state_admin'], true))],
+            'lga_id'   => ['nullable', 'integer', 'exists:lgas,id', Rule::requiredIf(in_array($request->input('role'), ['observer', 'party_agent', 'state_admin'], true))],
             'role'     => ['required', 'string', Rule::in(self::TENANT_ROLES)],
-            'contestant_registration_id' => [Rule::requiredIf($request->input('role') === 'observer'), 'nullable', 'integer', 'exists:contestant_registrations,id'],
+            'contestant_registration_id' => ['nullable', 'integer', 'exists:contestant_registrations,id'],
         ]);
 
         $adminRole = $admin->role_type ?? $admin->getRoleNames()->first();
         if (!$isSuper) {
-            $allowedRoles = $adminRole === 'state_admin' ? ['observer'] : ['observer', 'state_admin', 'state_master_admin'];
+            $allowedRoles = $adminRole === 'state_admin'
+                ? ['observer', 'party_agent']
+                : ['observer', 'party_agent', 'state_admin', 'state_master_admin'];
             abort_unless(in_array($data['role'], $allowedRoles, true), 403, 'Your role cannot create this account type.');
         }
 
-        if ($data['role'] === 'observer') {
-            abort_unless(in_array($adminRole, ['state_admin', 'state_master_admin'], true), 403, 'Observers can only be created by their state administrators.');
+        if (in_array($data['role'], User::OBSERVER_ROLE_TYPES, true)) {
+            abort_unless(in_array($adminRole, ['state_admin', 'state_master_admin'], true), 403, 'Observers and party agents can only be created by their state administrators.');
             abort_if($admin->tenant_id === null || $admin->state_id === null, 403, 'A state tenant context is required.');
-            $eligible = DB::table('contestant_registrations')
-                ->where('id', $data['contestant_registration_id'])
-                ->where('tenant_id', $admin->tenant_id)
-                ->where('state_id', $admin->state_id)
-                ->where('status', 'active')
-                ->where('payment_status', 'confirmed')
-                ->exists();
-            abort_unless($eligible, 403, 'Observers may be added only under an active paid contestant registration.');
+            if (! empty($data['contestant_registration_id'])) {
+                $eligible = DB::table('contestant_registrations')
+                    ->where('id', $data['contestant_registration_id'])
+                    ->where('tenant_id', $admin->tenant_id)
+                    ->where('state_id', $admin->state_id)
+                    ->where('status', 'active')
+                    ->where('payment_status', 'confirmed')
+                    ->exists();
+                abort_unless($eligible, 403, 'Observers linked to a contestant registration require an active paid registration.');
+            }
         }
 
         if (in_array($adminRole, ['state_admin', 'state_master_admin'], true)) {
@@ -186,9 +197,9 @@ class UserController extends Controller
             if ((int) $lga->state_id !== (int) $stateId) {
                 throw ValidationException::withMessages(['lga_id' => ['The selected LGA must belong to the selected state.']]);
             }
-            if ($adminRole === 'state_admin') {
+            if ($adminRole === 'state_admin' && !in_array($data['role'], User::OBSERVER_ROLE_TYPES, true)) {
                 $canUseLga = app(GeographicScope::class)->applyToLgas(Lga::query(), $admin)->whereKey($lga->id)->exists();
-                abort_unless($canUseLga, 403, 'You can only create an observer in an LGA assigned to you.');
+                abort_unless($canUseLga, 403, 'You can only assign a sub-administrator to an LGA within your assigned area.');
             }
             if ($data['role'] === 'state_admin') {
                 abort_unless($adminRole === 'state_master_admin', 403, 'Only your state master admin can create an LGA sub-admin.');
@@ -219,7 +230,7 @@ class UserController extends Controller
             $user->forceFill([
                 'tenant_id'       => $tenantId,
                 'organisation_id' => $orgId,
-                'contestant_registration_id' => $data['role'] === 'observer' ? $data['contestant_registration_id'] : null,
+                'contestant_registration_id' => in_array($data['role'], User::OBSERVER_ROLE_TYPES, true) ? ($data['contestant_registration_id'] ?? null) : null,
                 'role_type'       => $data['role'],
                 'user_code'       => UserCodeGenerator::generate($tenantId, $shortCode, $stateCode, $data['role']),
                 'supervisor_id'   => $supervisorId,
@@ -280,6 +291,7 @@ class UserController extends Controller
             'email'    => ['sometimes', 'email', 'unique:users,email,' . $user->id],
             'phone'    => ['nullable', 'string', 'max:30'],
             'state_id' => ['nullable', 'integer', 'exists:states,id'],
+            'lga_id'   => ['nullable', 'integer', 'exists:lgas,id'],
         ]);
 
         $adminRole = $admin->role_type ?? $admin->getRoleNames()->first();
@@ -290,12 +302,21 @@ class UserController extends Controller
             $data['state_id'] = $admin->state_id;
         }
 
+        // A user's LGA must belong to their (possibly newly assigned) state.
+        $targetStateId = array_key_exists('state_id', $data) ? $data['state_id'] : $user->state_id;
+        if (!empty($data['lga_id'])) {
+            $lga = Lga::query()->findOrFail($data['lga_id']);
+            if ($targetStateId === null || (int) $lga->state_id !== (int) $targetStateId) {
+                throw ValidationException::withMessages(['lga_id' => ['The selected LGA must belong to the selected state.']]);
+            }
+        }
+
         $old = $user->only(array_keys($data));
         $user->update($data);
 
         ActivityLog::record('user.updated', 'User', (string) $user->id, $old, $data);
 
-        return response()->json(['message' => 'User updated.', 'user' => new UserResource($user->load('state'))]);
+        return response()->json(['message' => 'User updated.', 'user' => new UserResource($user->load(['state', 'lga']))]);
     }
 
     public function destroy(string $id)
@@ -335,11 +356,21 @@ class UserController extends Controller
         ]);
 
         $user = $this->scopeManagedUsers(User::query(), $admin)->findOrFail($id);
+
+        // Spatie's team-scoped roles are written against the active team, so the
+        // assignment must run in the target user's tenant context. Otherwise the
+        // role lands under the acting admin's team and the user never sees it.
+        setPermissionsTeamId($user->tenant_id ?? 0);
         $user->syncRoles([$data['role']]);
-        $user->update(['role_type' => $data['role']]);
+
+        // role_type is intentionally guarded from mass assignment, so write it
+        // explicitly — it drives the user's primary role, routing, and data scope.
+        $user->forceFill(['role_type' => $data['role']])->save();
+
+        setPermissionsTeamId($admin->tenant_id ?? 0);
 
         ActivityLog::record('user.role-assigned', 'User', (string) $user->id, [], $data);
 
-        return response()->json(['message' => 'Role assigned.', 'user' => new UserResource($user)]);
+        return response()->json(['message' => 'Role assigned.', 'user' => new UserResource($user->load(['state', 'lga']))]);
     }
 }

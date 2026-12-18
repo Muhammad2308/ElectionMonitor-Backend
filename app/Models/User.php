@@ -13,6 +13,14 @@ class User extends Authenticatable
 {
     use HasFactory, Notifiable, HasApiTokens, HasRoles;
 
+    /**
+     * Roles that share the field-observer capability set. A party agent, LGA
+     * agent, and ward agent are distinct role_types (so they are reportable
+     * and user-coded independently) but behave exactly like an observer
+     * throughout the platform.
+     */
+    public const OBSERVER_ROLE_TYPES = ['observer', 'party_agent', 'lga_agent', 'ward_agent'];
+
     protected $fillable = [
         'name',
         'email',
@@ -101,5 +109,11 @@ class User extends Authenticatable
     public function isSuspended(): bool
     {
         return $this->status === 'suspended';
+    }
+
+    /** True when this user is a field observer or an observer-equivalent party agent. */
+    public function isObserverLike(): bool
+    {
+        return in_array($this->role_type, self::OBSERVER_ROLE_TYPES, true);
     }
 }

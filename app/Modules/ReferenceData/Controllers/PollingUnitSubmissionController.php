@@ -45,7 +45,7 @@ class PollingUnitSubmissionController extends Controller
         abort_unless(
             $user->can('polling-units.submit')
             || $user->can('polling-units.review')
-            || in_array($user->role_type, ['cybernet_superadmin', 'national_master_admin', 'state_master_admin', 'state_admin', 'observer']),
+            || in_array($user->role_type, ['cybernet_superadmin', 'national_master_admin', 'state_master_admin', 'state_admin', 'observer', 'party_agent', 'lga_agent', 'ward_agent']),
             403,
             'Missing polling-units.submit permission.'
         );

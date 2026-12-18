@@ -6,6 +6,7 @@ use App\Modules\Authentication\Controllers\AuthController;
 use App\Modules\Authentication\Controllers\GoogleAuthController;
 use App\Modules\ReferenceData\Controllers\GeographyController;
 use App\Modules\ReferenceData\Controllers\PollingUnitSubmissionController;
+use App\Modules\Results\Controllers\ElectionResultController;
 use App\Modules\Incidents\Controllers\IncidentController;
 use App\Modules\Observers\Controllers\CheckInController;
 use App\Modules\Observers\Controllers\LocationController;
@@ -20,6 +21,7 @@ use App\Modules\Roles\Controllers\PermissionController;
 use App\Modules\Dashboard\Controllers\DashboardController;
 use App\Modules\Inbox\Controllers\InboxController;
 use App\Modules\Elections\Controllers\ElectionScheduleController;
+use App\Modules\Elections\Controllers\StateElectionController;
 use App\Modules\Elections\Controllers\SuperAdminElectionController;
 use App\Modules\Authentication\Controllers\StateAdminInvitationController;
 
@@ -63,6 +65,7 @@ Route::prefix('v1')->group(function () {
             Route::get('/',        [IncidentController::class, 'index']);
             Route::post('/report', [IncidentController::class, 'store']);
             Route::post('/media',  [IncidentController::class, 'uploadMedia']);
+            Route::get('/{id}/media/{mediaId}', [IncidentController::class, 'showMedia'])->name('incidents.media.show');
             Route::get('/{id}',    [IncidentController::class, 'show']);
         });
 
@@ -82,9 +85,20 @@ Route::prefix('v1')->group(function () {
             Route::post('/{id}/reject',     [PollingUnitSubmissionController::class, 'reject']);
         });
 
+        // EC08 election results (observer capture → state reviewer verification + accumulation)
+        Route::prefix('election-results')->group(function () {
+            Route::get('/mine',                 [ElectionResultController::class, 'mine']);
+            Route::get('/',                     [ElectionResultController::class, 'index']);
+            Route::post('/',                    [ElectionResultController::class, 'store']);
+            Route::get('/{id}/photos/{photoId}', [ElectionResultController::class, 'photo']);
+            Route::post('/{id}/verify',         [ElectionResultController::class, 'verify']);
+            Route::post('/{id}/reject',         [ElectionResultController::class, 'reject']);
+        });
+
         // Assignments
         Route::prefix('assignments')->group(function () {
             Route::get('/mine',    [AssignmentController::class, 'mine']);
+            Route::get('/drilldown', [AssignmentController::class, 'drilldown']);
             Route::get('/',        [AssignmentController::class, 'index']);
             Route::post('/',       [AssignmentController::class, 'store']);
             Route::post('/bulk',   [AssignmentController::class, 'bulk']);
@@ -141,6 +155,7 @@ Route::prefix('v1')->group(function () {
             Route::get('/',              [InboxController::class, 'index']);
             Route::post('/read-all',     [InboxController::class, 'markAllRead']);
             Route::post('/{id}/read',    [InboxController::class, 'markRead']);
+            Route::delete('/{id}',       [InboxController::class, 'destroy']);
         });
 
         // Elections
@@ -154,6 +169,13 @@ Route::prefix('v1')->group(function () {
         Route::post('/elections/state-admin-invitations', [SuperAdminElectionController::class, 'storeInvitation']);
         Route::post('/elections/state-admins', [SuperAdminElectionController::class, 'provisionStateAdmin']);
         Route::post('/elections/state-admin-invitations/{id}/resend', [SuperAdminElectionController::class, 'resendInvitation']);
+
+        // State elections (state master admin / state admin own their state's schedules)
+        Route::prefix('state-elections')->group(function () {
+            Route::get('/schedules',  [StateElectionController::class, 'schedules']);
+            Route::get('/{id}/scope', [StateElectionController::class, 'scope']);
+            Route::post('/{id}/verify', [StateElectionController::class, 'verify']);
+        });
 
         // Notifications
         Route::prefix('notifications')->group(function () {

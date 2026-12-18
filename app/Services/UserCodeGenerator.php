@@ -47,8 +47,8 @@ class UserCodeGenerator
                 ]);
             }
 
-            // Pad the sequence based on role (observers might have many, admins few)
-            $padding = $rolePrefix === 'OB' ? 5 : 3;
+            // Pad the sequence based on role (field roles have many, admins few)
+            $padding = in_array($rolePrefix, ['OB', 'PA', 'LA', 'WA'], true) ? 5 : 3;
             $paddedSequence = str_pad($nextValue, $padding, '0', STR_PAD_LEFT);
 
             return sprintf('%s-%s-%s-%s', $orgShortCode, $stateCode, $rolePrefix, $paddedSequence);
@@ -65,6 +65,9 @@ class UserCodeGenerator
             'state_master_admin'    => 'SM',
             'state_admin'           => 'SA',
             'observer'              => 'OB',
+            'party_agent'           => 'PA',
+            'lga_agent'             => 'LA',
+            'ward_agent'            => 'WA',
             'cybernet_superadmin'   => 'CS',
             default                 => 'UN', // unknown
         };

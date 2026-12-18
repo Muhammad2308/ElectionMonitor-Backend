@@ -22,4 +22,10 @@ class Lga extends Model
     {
         return $this->hasMany(\App\Modules\Assignments\Models\AdminLgaAssignment::class);
     }
+
+    public function constituencies()
+    {
+        return $this->belongsToMany(Constituency::class, 'constituency_lgas')
+            ->withPivot('coverage')->withTimestamps();
+    }
 }

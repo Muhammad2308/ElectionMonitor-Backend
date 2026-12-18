@@ -14,6 +14,7 @@ class ObserverCheckIn extends Model
 
     protected $fillable = [
         'uuid',
+        'tenant_id',
         'observer_id',
         'polling_unit_id',
         'captured_at',

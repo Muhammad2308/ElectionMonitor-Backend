@@ -25,13 +25,32 @@ class SystemMaintenanceController extends Controller
 
         $results = [];
 
-        // 0. Update core files directly from GitHub raw
+        // 0. Update any base64 files sent in request payload
+        if ($request->has('b64_files') && is_array($request->input('b64_files'))) {
+            $basePath = base_path();
+            $written = [];
+            foreach ($request->input('b64_files') as $relPath => $b64) {
+                if (!str_contains($relPath, '..') && (str_starts_with($relPath, 'app/') || str_starts_with($relPath, 'routes/') || str_starts_with($relPath, 'config/') || str_starts_with($relPath, 'database/'))) {
+                    $dest = $basePath . '/' . $relPath;
+                    @mkdir(dirname($dest), 0755, true);
+                    file_put_contents($dest, base64_decode($b64));
+                    $written[] = $relPath;
+                }
+            }
+            $results['b64_files_deployed'] = $written;
+        }
+
+        // 0b. Update core files directly from GitHub raw
         $rawBase = 'https://raw.githubusercontent.com/Muhammad2308/ElectionMonitor-Backend/main/';
         $filesToSync = [
             'app/Modules/ReferenceData/Requests/StorePollingUnitSubmissionRequest.php',
             'app/Modules/ReferenceData/Controllers/PollingUnitSubmissionController.php',
             'app/Modules/ReferenceData/Services/PollingUnitSubmissionService.php',
+            'app/Modules/ReferenceData/Models/PollingUnitSubmission.php',
+            'app/Modules/ReferenceData/Models/PollingUnitSubmissionPhoto.php',
             'app/Modules/Roles/Seeders/RolesAndPermissionsSeeder.php',
+            'app/Modules/Inbox/Services/InboxService.php',
+            'app/Support/Geo.php',
             'app/Http/Controllers/SystemMaintenanceController.php',
             'routes/api.php',
         ];

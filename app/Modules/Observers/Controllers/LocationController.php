@@ -11,7 +11,7 @@ class LocationController extends Controller
 {
     public function store(Request $request)
     {
-        abort_unless($request->user()->role_type === 'observer', 403, 'Only observers can submit field locations.');
+        abort_unless($request->user()->isObserverLike(), 403, 'Only observers can submit field locations.');
         abort_unless(
             ObserverAssignment::query()
                 ->where('tenant_id', $request->user()->tenant_id)

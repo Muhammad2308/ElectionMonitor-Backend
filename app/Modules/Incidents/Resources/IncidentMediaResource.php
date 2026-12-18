@@ -16,10 +16,7 @@ class IncidentMediaResource extends JsonResource
             // from mime_type (e.g. "image/jpeg" -> "image").
             'media_type' => $this->mime_type ? strtok($this->mime_type, '/') : null,
             'mime_type'  => $this->mime_type,
-            'url'        => route('incidents.media.show', [
-                'id' => $this->incident_id,
-                'mediaId' => $this->id,
-            ]),
+            'url'        => "/incidents/{$this->incident_id}/media/{$this->id}",
             'created_at' => $this->created_at?->toIso8601String(),
         ];
     }

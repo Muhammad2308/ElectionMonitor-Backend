@@ -16,6 +16,9 @@ class AppServiceProvider extends ServiceProvider
 
     /**
      * Bootstrap any application services.
+     *
+     * Election event listeners (App\Listeners\Notify*) are auto-discovered
+     * by the framework, so no manual binding is needed here.
      */
     public function boot(): void
     {

@@ -17,4 +17,9 @@ class Ward extends Model
     {
         return $this->hasMany(PollingUnit::class);
     }
+
+    public function constituencies()
+    {
+        return $this->belongsToMany(Constituency::class, 'constituency_wards')->withTimestamps();
+    }
 }

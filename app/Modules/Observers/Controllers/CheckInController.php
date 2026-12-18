@@ -3,6 +3,7 @@
 namespace App\Modules\Observers\Controllers;
 
 use App\Http\Controllers\Controller;
+use App\Modules\Assignments\Models\ObserverAssignment;
 use App\Modules\Observers\Models\ObserverCheckIn;
 use App\Modules\ReferenceData\Models\PollingUnit;
 use App\Support\Geo;
@@ -13,6 +14,10 @@ class CheckInController extends Controller
 {
     public function store(Request $request)
     {
+        $user = $request->user();
+        abort_unless($user->isObserverLike(), 403, 'Only observers can check in.');
+        abort_unless($user->tenant_id !== null, 403, 'Your account is not assigned to an organization.');
+
         $data = $request->validate([
             'polling_unit_id' => ['required', 'integer', 'exists:polling_units,id'],
             'latitude'        => ['required', 'numeric', 'between:-90,90'],
@@ -23,7 +28,20 @@ class CheckInController extends Controller
             'check_in_time'   => ['nullable', 'date'],
         ]);
 
+        $assignment = ObserverAssignment::query()
+            ->where('tenant_id', $user->tenant_id)
+            ->where('observer_id', $user->id)
+            ->where('polling_unit_id', $data['polling_unit_id'])
+            ->where('status', 'accepted')
+            ->first();
+        abort_unless($assignment, 403, 'Accept an assignment for this polling unit before checking in.');
+
         $pollingUnit = PollingUnit::findOrFail($data['polling_unit_id']);
+        abort_unless(
+            $pollingUnit->is_registered && $pollingUnit->latitude !== null && $pollingUnit->longitude !== null,
+            409,
+            'This polling unit location must be verified before check-in.'
+        );
 
         $distance = null;
         if ($pollingUnit->latitude && $pollingUnit->longitude) {
@@ -37,7 +55,8 @@ class CheckInController extends Controller
 
         $checkIn = ObserverCheckIn::create([
             'uuid'             => (string) Str::uuid(),
-            'observer_id'      => $request->user()->id,
+            'tenant_id'        => $user->tenant_id,
+            'observer_id'      => $user->id,
             'polling_unit_id'  => $pollingUnit->id,
             'captured_at'      => $data['check_in_time'] ?? now(),
             'synced_at'        => now(),

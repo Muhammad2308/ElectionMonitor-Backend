@@ -64,7 +64,7 @@ class GISController extends Controller
 
         // Only observers check in / report GPS pings from the field under the
         // v3 role set — state_admin and above don't hold observers.check-in.
-        $users = User::role('observer')
+        $users = User::role(User::OBSERVER_ROLE_TYPES)
             ->when($admin->role_type !== 'national_master_admin', fn ($query) => $query
                 ->where('tenant_id', $admin->tenant_id)
                 ->where('state_id', $admin->state_id))
