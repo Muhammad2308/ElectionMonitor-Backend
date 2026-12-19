@@ -5,8 +5,10 @@ namespace App\Modules\Results\Services;
 use App\Models\User;
 use App\Modules\Assignments\Models\ObserverAssignment;
 use App\Modules\Inbox\Services\InboxService;
+use App\Modules\ReferenceData\Models\Party;
 use App\Modules\ReferenceData\Models\PollingUnit;
 use App\Modules\Results\Models\ElectionResult;
+use App\Modules\Results\Models\ElectionResultPartyVote;
 use App\Modules\Results\Models\ElectionResultPhoto;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
@@ -62,11 +64,16 @@ class ElectionResultService
             throw new ConflictHttpException('A pending EC08 result already exists for this polling unit.');
         }
 
+        // The party vote rows must belong to the assignment's ballot (falling back
+        // to every active party when the schedule has not been curated yet).
+        $ballotPartyIds = $this->ballotPartyIds($assignment->election_schedule_id);
+        $partyVotes = $this->normalisePartyVotes($data['party_votes'] ?? [], $ballotPartyIds);
+
         /** @var list<string> $storedPaths */
         $storedPaths = [];
 
         try {
-            return DB::transaction(function () use ($submitter, $tenantId, $assignment, $data, $photos, &$storedPaths) {
+            return DB::transaction(function () use ($submitter, $tenantId, $assignment, $data, $partyVotes, $photos, &$storedPaths) {
                 $result = ElectionResult::create([
                     'uuid'                 => (string) Str::uuid(),
                     'tenant_id'            => $tenantId,
@@ -79,7 +86,20 @@ class ElectionResultService
                     'accuracy_m'           => $data['accuracy_m'] ?? null,
                     'captured_at'          => $data['captured_at'] ?? now(),
                     'status'               => ElectionResult::STATUS_PENDING,
+                    'accredited_voters'    => $data['accredited_voters'] ?? null,
+                    'total_valid_votes'    => $data['total_valid_votes'] ?? null,
+                    'rejected_ballots'     => $data['rejected_ballots'] ?? null,
+                    'total_votes_cast'     => $data['total_votes_cast'] ?? null,
                 ]);
+
+                foreach ($partyVotes as $vote) {
+                    ElectionResultPartyVote::create([
+                        'tenant_id'          => $tenantId,
+                        'election_result_id' => $result->id,
+                        'party_id'           => $vote['party_id'],
+                        'votes'              => $vote['votes'],
+                    ]);
+                }
 
                 foreach ($photos as $file) {
                     $path = $this->storePhoto($tenantId, $result->uuid, $file, $storedPaths);
@@ -96,7 +116,7 @@ class ElectionResultService
 
                 $this->notifyReviewers($result, $submitter);
 
-                return $result->load('photos');
+                return $result->load(['photos', 'partyVotes.party']);
             });
         } catch (\Throwable $e) {
             foreach ($storedPaths as $path) {
@@ -104,6 +124,65 @@ class ElectionResultService
             }
             throw $e;
         }
+    }
+
+    /**
+     * Party IDs on a schedule's ballot; all active parties when uncurated.
+     *
+     * @return list<int>
+     */
+    private function ballotPartyIds(?int $scheduleId): array
+    {
+        if ($scheduleId !== null) {
+            $ballot = DB::table('election_schedule_parties')
+                ->where('election_schedule_id', $scheduleId)
+                ->pluck('party_id')
+                ->all();
+
+            if ($ballot !== []) {
+                return array_map('intval', $ballot);
+            }
+        }
+
+        return Party::query()->where('is_active', true)->pluck('id')->map(fn ($id) => (int) $id)->all();
+    }
+
+    /**
+     * @param  array<int, array{party_id?: mixed, votes?: mixed}>  $partyVotes
+     * @param  list<int>  $ballotPartyIds
+     * @return list<array{party_id: int, votes: int}>
+     */
+    private function normalisePartyVotes(array $partyVotes, array $ballotPartyIds): array
+    {
+        if ($ballotPartyIds === []) {
+            throw ValidationException::withMessages([
+                'party_votes' => ['No parties are configured for this election yet.'],
+            ]);
+        }
+
+        $seen = [];
+        $normalised = [];
+
+        foreach ($partyVotes as $row) {
+            $partyId = (int) ($row['party_id'] ?? 0);
+            $votes = (int) ($row['votes'] ?? 0);
+
+            if (! in_array($partyId, $ballotPartyIds, true)) {
+                throw ValidationException::withMessages([
+                    'party_votes' => ['A selected party is not on this election\'s ballot.'],
+                ]);
+            }
+            if (isset($seen[$partyId])) {
+                throw ValidationException::withMessages([
+                    'party_votes' => ['Each party may only be entered once.'],
+                ]);
+            }
+
+            $seen[$partyId] = true;
+            $normalised[] = ['party_id' => $partyId, 'votes' => $votes];
+        }
+
+        return $normalised;
     }
 
     private function storePhoto(int $tenantId, string $resultUuid, UploadedFile $file, array &$storedPaths): string
@@ -118,21 +197,16 @@ class ElectionResultService
     }
 
     /**
-     * Verify an upload and record the EC08 summary totals keyed by the reviewer.
-     *
-     * @param  array{accredited_voters?: int|null, total_valid_votes?: int|null, rejected_ballots?: int|null, total_votes_cast?: int|null}  $totals
+     * Verify a submission. The observer already keyed the EC08 totals, so the
+     * reviewer only confirms the evidence and optionally leaves a note.
      */
-    public function verify(ElectionResult $result, User $reviewer, array $totals, ?string $reviewNote = null): ElectionResult
+    public function verify(ElectionResult $result, User $reviewer, ?string $reviewNote = null): ElectionResult
     {
-        return DB::transaction(function () use ($result, $reviewer, $totals, $reviewNote) {
+        return DB::transaction(function () use ($result, $reviewer, $reviewNote) {
             $locked = ElectionResult::query()->lockForUpdate()->findOrFail($result->id);
             $this->assertPending($locked);
 
             $locked->status = ElectionResult::STATUS_VERIFIED;
-            $locked->accredited_voters = $totals['accredited_voters'] ?? null;
-            $locked->total_valid_votes = $totals['total_valid_votes'] ?? null;
-            $locked->rejected_ballots = $totals['rejected_ballots'] ?? null;
-            $locked->total_votes_cast = $totals['total_votes_cast'] ?? null;
             $locked->reviewed_by = $reviewer->id;
             $locked->reviewed_at = now();
             if ($reviewNote !== null && trim($reviewNote) !== '') {
@@ -142,7 +216,7 @@ class ElectionResultService
 
             $this->notifySubmitter($locked, $reviewer, 'verified', null);
 
-            return $locked->load(['submitter', 'pollingUnit.ward.lga', 'photos']);
+            return $locked->load(['submitter', 'pollingUnit.ward.lga', 'photos', 'partyVotes.party']);
         });
     }
 
@@ -160,7 +234,7 @@ class ElectionResultService
 
             $this->notifySubmitter($locked, $reviewer, 'rejected', $note);
 
-            return $locked->load(['submitter', 'pollingUnit.ward.lga', 'photos']);
+            return $locked->load(['submitter', 'pollingUnit.ward.lga', 'photos', 'partyVotes.party']);
         });
     }
 

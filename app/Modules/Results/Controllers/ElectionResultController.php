@@ -4,12 +4,15 @@ namespace App\Modules\Results\Controllers;
 
 use App\Http\Controllers\Controller;
 use App\Models\User;
+use App\Modules\Assignments\Models\ObserverAssignment;
 use App\Modules\Authorization\GeographicScope;
+use App\Modules\ReferenceData\Models\Party;
 use App\Modules\Results\Models\ElectionResult;
 use App\Modules\Results\Requests\StoreElectionResultRequest;
 use App\Modules\Results\Resources\ElectionResultResource;
 use App\Modules\Results\Services\ElectionResultService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 
 class ElectionResultController extends Controller
@@ -46,7 +49,7 @@ class ElectionResultController extends Controller
         }
 
         $results = $filtered
-            ->with(['submitter', 'pollingUnit.ward.lga', 'electionSchedule.election', 'photos'])
+            ->with(['submitter', 'pollingUnit.ward.lga', 'electionSchedule.election', 'photos', 'partyVotes.party'])
             ->latest('captured_at')
             ->limit(500)
             ->get();
@@ -62,6 +65,30 @@ class ElectionResultController extends Controller
             ')
             ->first();
 
+        // Per-party tally over verified results only, within the reviewer's scope.
+        $verifiedIds = (clone $scheduleScoped)
+            ->where('status', ElectionResult::STATUS_VERIFIED)
+            ->pluck('id');
+
+        $partyTotals = DB::table('election_result_party_votes')
+            ->join('parties', 'parties.id', '=', 'election_result_party_votes.party_id')
+            ->whereIn('election_result_party_votes.election_result_id', $verifiedIds)
+            ->groupBy('parties.id', 'parties.name', 'parties.short_code')
+            ->orderBy('parties.short_code')
+            ->get([
+                'parties.id as party_id',
+                'parties.name',
+                'parties.short_code',
+                DB::raw('COALESCE(SUM(election_result_party_votes.votes), 0) as votes'),
+            ])
+            ->map(fn ($row) => [
+                'party_id'   => (int) $row->party_id,
+                'name'       => $row->name,
+                'short_code' => $row->short_code,
+                'votes'      => (int) $row->votes,
+            ])
+            ->values();
+
         return ElectionResultResource::collection($results)->additional([
             'meta' => [
                 'totals' => [
@@ -70,6 +97,7 @@ class ElectionResultController extends Controller
                     'rejected_ballots'  => (int) $totals->rejected_ballots,
                     'total_votes_cast'  => (int) $totals->total_votes_cast,
                 ],
+                'party_totals' => $partyTotals,
                 'counts' => [
                     'total'    => (clone $scheduleScoped)->count(),
                     'pending'  => (clone $scheduleScoped)->where('status', ElectionResult::STATUS_PENDING)->count(),
@@ -80,16 +108,43 @@ class ElectionResultController extends Controller
         ]);
     }
 
+    /**
+     * Parties on the observer's assignment ballot (falls back to all active
+     * parties when the schedule has not been curated yet).
+     */
+    public function ballot(Request $request)
+    {
+        $user = $request->user();
+        $this->assertCanSubmit($user);
+
+        $data = $request->validate([
+            'assignment_id' => ['required', 'integer'],
+        ]);
+
+        $assignment = ObserverAssignment::query()
+            ->where('observer_id', $user->id)
+            ->where('status', 'accepted')
+            ->when($user->tenant_id !== null, fn ($query) => $query->where('tenant_id', $user->tenant_id))
+            ->find($data['assignment_id']);
+
+        if ($assignment === null) {
+            return response()->json([
+                'data' => ['election_schedule_id' => null, 'parties' => []],
+            ]);
+        }
+
+        return response()->json([
+            'data' => [
+                'election_schedule_id' => $assignment->election_schedule_id,
+                'parties'              => $this->ballotParties($assignment->election_schedule_id),
+            ],
+        ]);
+    }
+
     public function mine(Request $request)
     {
         $user = $request->user();
-        abort_unless(
-            $user->can('results.submit')
-            || $user->can('results.review')
-            || in_array($user->role_type, ['cybernet_superadmin', 'national_master_admin', 'state_master_admin', 'state_admin', 'observer', 'party_agent', 'lga_agent', 'ward_agent'], true),
-            403,
-            'Missing results.submit permission.'
-        );
+        $this->assertCanSubmit($user);
 
         $query = ElectionResult::query()->where('submitted_by', $user->id);
         if ($user->tenant_id !== null) {
@@ -97,7 +152,7 @@ class ElectionResultController extends Controller
         }
 
         $results = $query
-            ->with(['pollingUnit.ward.lga', 'electionSchedule.election', 'photos'])
+            ->with(['pollingUnit.ward.lga', 'electionSchedule.election', 'photos', 'partyVotes.party'])
             ->latest('captured_at')
             ->limit(100)
             ->get();
@@ -113,7 +168,7 @@ class ElectionResultController extends Controller
             $request->file('photos', [])
         );
 
-        return (new ElectionResultResource($result->load(['pollingUnit.ward.lga', 'electionSchedule.election', 'photos'])))
+        return (new ElectionResultResource($result->load(['pollingUnit.ward.lga', 'electionSchedule.election', 'photos', 'partyVotes.party'])))
             ->additional(['message' => 'EC08 result submitted for verification.'])
             ->response()
             ->setStatusCode(201);
@@ -125,21 +180,12 @@ class ElectionResultController extends Controller
         abort_unless($reviewer->can('results.review'), 403, 'Missing results.review permission.');
 
         $data = $request->validate([
-            'accredited_voters' => ['nullable', 'integer', 'min:0'],
-            'total_valid_votes' => ['required', 'integer', 'min:0'],
-            'rejected_ballots'  => ['required', 'integer', 'min:0'],
-            'total_votes_cast'  => ['required', 'integer', 'min:0'],
-            'review_note'       => ['nullable', 'string', 'max:500'],
+            'review_note' => ['nullable', 'string', 'max:500'],
         ]);
 
         $this->assertStateReviewer($reviewer);
         $result = $this->scopedReviewQuery($reviewer)->findOrFail($id);
-        $verified = $this->service->verify($result, $reviewer, [
-            'accredited_voters' => $data['accredited_voters'] ?? null,
-            'total_valid_votes' => $data['total_valid_votes'],
-            'rejected_ballots'  => $data['rejected_ballots'],
-            'total_votes_cast'  => $data['total_votes_cast'],
-        ], $data['review_note'] ?? null);
+        $verified = $this->service->verify($result, $reviewer, $data['review_note'] ?? null);
 
         return new ElectionResultResource($verified);
     }
@@ -207,5 +253,40 @@ class ElectionResultController extends Controller
         }
 
         return $query;
+    }
+
+    private function assertCanSubmit(User $user): void
+    {
+        abort_unless(
+            $user->can('results.submit')
+            || $user->can('results.review')
+            || in_array($user->role_type, ['cybernet_superadmin', 'national_master_admin', 'state_master_admin', 'state_admin', 'observer', 'party_agent', 'lga_agent', 'ward_agent'], true),
+            403,
+            'Missing results.submit permission.'
+        );
+    }
+
+    /**
+     * @return \Illuminate\Support\Collection<int, array{id: int, name: string, short_code: string}>
+     */
+    private function ballotParties(?int $scheduleId)
+    {
+        $query = Party::query()->where('is_active', true)->orderBy('short_code');
+
+        if ($scheduleId !== null) {
+            $ballotIds = DB::table('election_schedule_parties')
+                ->where('election_schedule_id', $scheduleId)
+                ->pluck('party_id');
+
+            if ($ballotIds->isNotEmpty()) {
+                $query->whereIn('id', $ballotIds->all());
+            }
+        }
+
+        return $query->get(['id', 'name', 'short_code'])->map(fn ($party) => [
+            'id'         => (int) $party->id,
+            'name'       => $party->name,
+            'short_code' => $party->short_code,
+        ])->values();
     }
 }

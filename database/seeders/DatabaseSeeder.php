@@ -17,6 +17,7 @@ class DatabaseSeeder extends Seeder
             \App\Modules\Roles\Seeders\RolesAndPermissionsSeeder::class,
             CategorySeeder::class,
             \App\Modules\ReferenceData\Seeders\ElectoralHierarchySeeder::class,
+            \App\Modules\ReferenceData\Seeders\PartySeeder::class,
         ]);
 
         // Test tenants and accounts are opt-in so a production seed can't create them by accident.

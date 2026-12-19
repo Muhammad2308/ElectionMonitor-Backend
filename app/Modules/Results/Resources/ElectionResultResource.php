@@ -46,6 +46,12 @@ class ElectionResultResource extends JsonResource
                 'size_bytes' => $photo->size_bytes,
                 'url'        => "/election-results/{$this->id}/photos/{$photo->id}",
             ])->values()),
+            'party_votes'        => $this->whenLoaded('partyVotes', fn () => $this->partyVotes->map(fn ($vote) => [
+                'party_id'   => $vote->party_id,
+                'short_code' => $vote->party?->short_code,
+                'name'       => $vote->party?->name,
+                'votes'      => $vote->votes,
+            ])->values()),
             'totals'             => [
                 'accredited_voters' => $this->accredited_voters,
                 'total_valid_votes' => $this->total_valid_votes,

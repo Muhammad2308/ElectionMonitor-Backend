@@ -21,6 +21,7 @@ use App\Modules\Roles\Controllers\PermissionController;
 use App\Modules\Dashboard\Controllers\DashboardController;
 use App\Modules\Inbox\Controllers\InboxController;
 use App\Modules\Elections\Controllers\ElectionScheduleController;
+use App\Modules\Elections\Controllers\ElectionBallotController;
 use App\Modules\Elections\Controllers\StateElectionController;
 use App\Modules\Elections\Controllers\SuperAdminElectionController;
 use App\Modules\Authentication\Controllers\StateAdminInvitationController;
@@ -88,6 +89,7 @@ Route::prefix('v1')->group(function () {
         // EC08 election results (observer capture → state reviewer verification + accumulation)
         Route::prefix('election-results')->group(function () {
             Route::get('/mine',                 [ElectionResultController::class, 'mine']);
+            Route::get('/ballot',               [ElectionResultController::class, 'ballot']);
             Route::get('/',                     [ElectionResultController::class, 'index']);
             Route::post('/',                    [ElectionResultController::class, 'store']);
             Route::get('/{id}/photos/{photoId}', [ElectionResultController::class, 'photo']);
@@ -169,6 +171,11 @@ Route::prefix('v1')->group(function () {
         Route::post('/elections/state-admin-invitations', [SuperAdminElectionController::class, 'storeInvitation']);
         Route::post('/elections/state-admins', [SuperAdminElectionController::class, 'provisionStateAdmin']);
         Route::post('/elections/state-admin-invitations/{id}/resend', [SuperAdminElectionController::class, 'resendInvitation']);
+
+        // Election ballots (which parties contest a schedule) — platform superadmin
+        Route::get('/elections/parties', [ElectionBallotController::class, 'parties']);
+        Route::get('/elections/schedules/{id}/ballot', [ElectionBallotController::class, 'show']);
+        Route::put('/elections/schedules/{id}/ballot', [ElectionBallotController::class, 'update']);
 
         // State elections (state master admin / state admin own their state's schedules)
         Route::prefix('state-elections')->group(function () {

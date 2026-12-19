@@ -76,4 +76,9 @@ class ElectionResult extends Model
     {
         return $this->hasMany(ElectionResultPhoto::class, 'result_id')->orderBy('id');
     }
+
+    public function partyVotes()
+    {
+        return $this->hasMany(ElectionResultPartyVote::class, 'election_result_id')->orderBy('party_id');
+    }
 }
