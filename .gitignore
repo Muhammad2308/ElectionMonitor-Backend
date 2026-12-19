@@ -20,3 +20,7 @@ yarn-error.log
 
 # Deployment archives
 *.zip
+
+# Local scratch copies and shell history
+/src/
+/storage/framework/codex-appdata/
