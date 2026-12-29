@@ -13,6 +13,9 @@ return [
     'allowed_origins_patterns' => [
         '#^https?://.*\.vercel\.app$#',
         '#^https?://.*\.cybernetsystems\.ng$#',
+        // Local development (Vite dev server / preview), any port.
+        '#^https?://localhost(:\d+)?$#',
+        '#^https?://127\.0\.0\.1(:\d+)?$#',
     ],
 
     'allowed_headers' => ['*'],

@@ -26,7 +26,7 @@ class SuperAdminElectionController extends Controller
         abort_unless(
             $user->role_type === 'cybernet_superadmin' || $user->hasRole('cybernet_superadmin'),
             403,
-            'Only platform administrators can manage election schedules and state-admin invitations.'
+            'You cant access these resources.'
         );
     }
 
@@ -417,32 +417,22 @@ class SuperAdminElectionController extends Controller
                 'status' => 'pending',
                 'tenant_id' => $tenant->id,
                 'organisation_id' => $tenant->organisation_id,
-                'role_type' => 'state_admin',
+                'role_type' => 'state_master_admin',
                 'user_code' => UserCodeGenerator::generate(
                     (int) $tenant->id,
                     $tenant->short_code,
                     $stateCode,
-                    'state_admin'
+                    'state_master_admin'
                 ),
                 'created_by' => $admin->id,
             ])->save();
 
             setPermissionsTeamId((int) $tenant->id);
             try {
-                $user->assignRole('state_admin');
+                $user->assignRole('state_master_admin');
             } finally {
                 setPermissionsTeamId((int) ($admin->tenant_id ?? 0));
             }
-
-            AdminLgaAssignment::query()->create([
-                'tenant_id' => $tenant->id,
-                'user_id' => $user->id,
-                'lga_id' => $data['lga_id'],
-                'assigned_by' => null,
-                'platform_assigned_by' => $admin->id,
-                'is_active' => true,
-                'assigned_at' => now(),
-            ]);
 
             return StateAdminInvitation::query()->create([
                 'user_id' => $user->id,
@@ -513,11 +503,11 @@ class SuperAdminElectionController extends Controller
             $invitation = null;
 
             if ($user) {
-                // An existing account may be assigned as the State Admin for this
-                // deployment. Platform-wide administrators are protected so this
-                // flow can never demote them to a state-scoped role.
+                // An existing account may be promoted to the State Master Admin
+                // for this deployment. Platform-wide administrators are protected
+                // so this flow can never demote them to a state-scoped role.
                 if (in_array($user->role_type, ['cybernet_superadmin', 'national_master_admin'], true)) {
-                    throw ValidationException::withMessages(['email' => ['This email belongs to a platform administrator and cannot be reassigned as a State Admin.']]);
+                    throw ValidationException::withMessages(['email' => ['This email belongs to a platform administrator and cannot be reassigned as a State Master Admin.']]);
                 }
 
                 $invitation = StateAdminInvitation::query()->where('user_id', $user->id)->lockForUpdate()->first();
@@ -532,13 +522,13 @@ class SuperAdminElectionController extends Controller
                     'email_verified_at' => null,
                     'tenant_id' => $tenant->id,
                     'organisation_id' => $tenant->organisation_id,
-                    'role_type' => 'state_admin',
-                    'user_code' => $user->user_code ?: UserCodeGenerator::generate((int) $tenant->id, $tenant->short_code, $state->iso_code, 'state_admin'),
+                    'role_type' => 'state_master_admin',
+                    'user_code' => $user->user_code ?: UserCodeGenerator::generate((int) $tenant->id, $tenant->short_code, $state->iso_code, 'state_master_admin'),
                 ])->save();
 
                 setPermissionsTeamId((int) $tenant->id);
                 try {
-                    $user->assignRole('state_admin');
+                    $user->assignRole('state_master_admin');
                 } finally {
                     setPermissionsTeamId((int) ($admin->tenant_id ?? 0));
                 }
@@ -563,14 +553,14 @@ class SuperAdminElectionController extends Controller
                     'must_change_password' => true,
                     'tenant_id' => $tenant->id,
                     'organisation_id' => $tenant->organisation_id,
-                    'role_type' => 'state_admin',
-                    'user_code' => UserCodeGenerator::generate((int) $tenant->id, $tenant->short_code, $state->iso_code, 'state_admin'),
+                    'role_type' => 'state_master_admin',
+                    'user_code' => UserCodeGenerator::generate((int) $tenant->id, $tenant->short_code, $state->iso_code, 'state_master_admin'),
                     'created_by' => $admin->id,
                 ])->save();
 
                 setPermissionsTeamId((int) $tenant->id);
                 try {
-                    $user->assignRole('state_admin');
+                    $user->assignRole('state_master_admin');
                 } finally {
                     setPermissionsTeamId((int) ($admin->tenant_id ?? 0));
                 }
@@ -596,16 +586,19 @@ class SuperAdminElectionController extends Controller
                 'accepted_at' => now(),
             ])->save();
 
-            AdminLgaAssignment::query()->updateOrCreate(
-                ['tenant_id' => $tenant->id, 'user_id' => $user->id],
-                ['lga_id' => $lga->id, 'assigned_by' => null, 'platform_assigned_by' => $admin->id, 'is_active' => true, 'assigned_at' => now()]
-            );
+            // A state master admin owns the whole state, so no LGA scope is
+            // recorded. Clear any stale LGA assignment if this account was
+            // previously provisioned as an LGA-scoped state admin.
+            AdminLgaAssignment::query()
+                ->where('tenant_id', $tenant->id)
+                ->where('user_id', $user->id)
+                ->delete();
 
             return $user;
         });
 
         return response()->json([
-            'message' => 'State Administrator account created. No email was sent.',
+            'message' => 'State Master Administrator account created. No email was sent.',
             'data' => [
                 'id' => $account->id,
                 'name' => $account->name,

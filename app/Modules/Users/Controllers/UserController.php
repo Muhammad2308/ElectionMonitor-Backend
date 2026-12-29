@@ -260,7 +260,8 @@ class UserController extends Controller
                 'Welcome to ElectionWatch',
                 "{$admin->name} registered you as {$data['role']}. Your user code is {$user->user_code}.",
                 ['type' => 'account_created', 'user_code' => $user->user_code],
-                'high'
+                'high',
+                true
             );
         } catch (\Throwable $e) {
             // Inbox notification is non-fatal

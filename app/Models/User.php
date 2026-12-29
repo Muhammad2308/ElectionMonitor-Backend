@@ -54,6 +54,42 @@ class User extends Authenticatable
         return $this->belongsTo(State::class);
     }
 
+    /** States this user is authorized to operate (multi-state master admins). */
+    public function stateScopes()
+    {
+        return $this->hasMany(\App\Modules\Authentication\Models\UserStateScope::class);
+    }
+
+    /**
+     * Every state id this user may act on: their explicit grants plus the state
+     * on their own record. Platform users (null tenant) are not limited here —
+     * the caller decides how to treat them.
+     *
+     * @return array<int>
+     */
+    public function allowedStateIds(): array
+    {
+        $ids = $this->stateScopes()->pluck('state_id')->map(fn ($id) => (int) $id)->all();
+
+        if ($this->state_id !== null) {
+            $ids[] = (int) $this->state_id;
+        }
+
+        return array_values(array_unique($ids));
+    }
+
+    /** The state this user should land on unless they switch, or null if none. */
+    public function defaultStateId(): ?int
+    {
+        $default = $this->stateScopes()->where('is_default', true)->value('state_id');
+
+        if ($default !== null) {
+            return (int) $default;
+        }
+
+        return $this->state_id !== null ? (int) $this->state_id : null;
+    }
+
     public function lga()
     {
         return $this->belongsTo(\App\Modules\ReferenceData\Models\Lga::class);

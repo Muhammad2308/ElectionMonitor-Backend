@@ -5,6 +5,7 @@ namespace App\Modules\ReferenceData\Services;
 use App\Models\User;
 use App\Modules\Assignments\Models\ObserverAssignment;
 use App\Modules\Inbox\Services\InboxService;
+use App\Modules\ReferenceData\Models\Lga;
 use App\Modules\ReferenceData\Models\PollingUnit;
 use App\Modules\ReferenceData\Models\PollingUnitSubmission;
 use App\Modules\ReferenceData\Models\PollingUnitSubmissionPhoto;
@@ -12,6 +13,7 @@ use App\Modules\ReferenceData\Models\Ward;
 // App\Support\Geo inlined below to avoid autoload issues on production
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -291,6 +293,16 @@ class PollingUnitSubmissionService
     {
         $submitter = User::find($submission->submitted_by);
         if ($submitter === null) {
+            // The submitting account was removed after the submission was made,
+            // so there is no inbox to deliver the decision to. Record it so the
+            // silent drop is traceable instead of failing invisibly.
+            Log::warning('Polling unit submission decision could not be delivered: submitter no longer exists.', [
+                'submission_id' => $submission->id,
+                'submitted_by'  => $submission->submitted_by,
+                'outcome'       => $outcome,
+                'reviewed_by'   => $reviewer->id,
+            ]);
+
             return;
         }
 
@@ -305,7 +317,8 @@ class PollingUnitSubmissionService
                 ? "{$place} has been approved by {$reviewer->name}."
                 : "{$place} was rejected by {$reviewer->name}: {$detail}",
             ['type' => 'polling_unit_' . $outcome, 'submission_id' => $submission->id],
-            $outcome === 'rejected' ? 'high' : 'normal'
+            $outcome === 'rejected' ? 'high' : 'normal',
+            true
         );
     }
 
@@ -339,7 +352,8 @@ class PollingUnitSubmissionService
                 'Polling unit location awaiting review',
                 "{$observer->name} submitted polling unit location evidence for review.",
                 ['type' => 'polling_unit_verification', 'submission_id' => $submission->id, 'polling_unit_id' => $submission->polling_unit_id],
-                'high'
+                'high',
+                true
             );
         }
     }
@@ -381,5 +395,46 @@ class PollingUnitSubmissionService
             + cos(deg2rad($lat1)) * cos(deg2rad($lat2)) * sin($dLon / 2) ** 2;
         $c = 2 * atan2(sqrt($a), sqrt(1 - $a));
         return round($earthRadius * $c, 2);
+    }
+
+    /** @var list<array{id:int,name:string,state_name:?string,latitude:float,longitude:float}>|null */
+    private static ?array $lgaCentres = null;
+
+    /**
+     * Resolve the LGA (and its state) whose centre is closest to the given coordinates.
+     *
+     * There is no authoritative reverse geocoder offline, so this is a nearest-centroid
+     * heuristic over LGA centres — accurate in the interior of an LGA and approximate near borders.
+     *
+     * @return array{id:int,name:string,state_name:?string,latitude:float,longitude:float,distance_m:float}|null
+     */
+    public function nearestLgaFor(float $latitude, float $longitude): ?array
+    {
+        if (self::$lgaCentres === null) {
+            self::$lgaCentres = Lga::query()
+                ->whereNotNull('latitude')
+                ->whereNotNull('longitude')
+                ->with('state:id,name')
+                ->get(['id', 'name', 'state_id', 'latitude', 'longitude'])
+                ->map(fn (Lga $lga) => [
+                    'id'         => $lga->id,
+                    'name'       => $lga->name,
+                    'state_name' => $lga->state?->name,
+                    'latitude'   => (float) $lga->latitude,
+                    'longitude'  => (float) $lga->longitude,
+                ])
+                ->all();
+        }
+
+        $nearest = null;
+
+        foreach (self::$lgaCentres as $centre) {
+            $distance = $this->haversineMeters($latitude, $longitude, $centre['latitude'], $centre['longitude']);
+            if ($nearest === null || $distance < $nearest['distance_m']) {
+                $nearest = $centre + ['distance_m' => $distance];
+            }
+        }
+
+        return $nearest;
     }
 }

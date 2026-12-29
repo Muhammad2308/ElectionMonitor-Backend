@@ -50,6 +50,25 @@ return [
             'throw' => false,
         ],
 
+        /*
+         * Destinations for the scheduled backups (see config/backup.php).
+         * Kept out of the public/private disks so they are never web-served and can
+         * be backed up or rsynced independently of application storage. The two
+         * disks are separate so each holds exactly one kind of backup, which keeps
+         * the retention policy meaningful for both.
+         */
+        'backups' => [
+            'driver' => 'local',
+            'root' => storage_path('app/backups'),
+            'throw' => false,
+        ],
+
+        'backups-files' => [
+            'driver' => 'local',
+            'root' => storage_path('app/backups-files'),
+            'throw' => false,
+        ],
+
         's3' => [
             'driver' => 's3',
             'key' => env('AWS_ACCESS_KEY_ID'),

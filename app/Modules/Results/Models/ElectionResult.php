@@ -81,4 +81,32 @@ class ElectionResult extends Model
     {
         return $this->hasMany(ElectionResultPartyVote::class, 'election_result_id')->orderBy('party_id');
     }
+
+    /**
+     * EC08 invariants the stored summary figures must satisfy. An empty list
+     * means the row is internally consistent; anything returned means the
+     * figures cannot be trusted and must not feed the accumulated totals.
+     *
+     * @return list<string>
+     */
+    public function integrityViolations(): array
+    {
+        if ($this->total_valid_votes === null
+            || $this->rejected_ballots === null
+            || $this->total_votes_cast === null) {
+            return [];
+        }
+
+        $problems = [];
+
+        if ($this->total_votes_cast !== $this->total_valid_votes + $this->rejected_ballots) {
+            $problems[] = 'Total votes cast does not equal total valid votes plus rejected ballots.';
+        }
+
+        if ($this->total_votes_cast > ($this->accredited_voters ?? 0)) {
+            $problems[] = 'Total votes cast exceeds the accredited voters.';
+        }
+
+        return $problems;
+    }
 }

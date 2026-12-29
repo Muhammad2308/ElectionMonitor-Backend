@@ -2,6 +2,7 @@
 
 namespace App\Modules\ReferenceData\Resources;
 
+use App\Modules\ReferenceData\Services\PollingUnitSubmissionService;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -41,6 +42,22 @@ class PollingUnitSubmissionResource extends JsonResource
                     ] : null;
                 }
             ),
+            'lga'                      => $this->when(
+                $this->relationLoaded('ward') || $this->relationLoaded('pollingUnit'),
+                function () {
+                    $ward = $this->ward ?? ($this->relationLoaded('pollingUnit') ? $this->pollingUnit?->ward : null);
+                    $lga = $ward?->lga;
+                    return $lga ? [
+                        'id'        => $lga->id,
+                        'name'      => $lga->name,
+                        'latitude'  => $lga->latitude !== null ? (float) $lga->latitude : null,
+                        'longitude' => $lga->longitude !== null ? (float) $lga->longitude : null,
+                    ] : null;
+                }
+            ),
+            'captured_location'        => $this->latitude !== null && $this->longitude !== null
+                ? app(PollingUnitSubmissionService::class)->nearestLgaFor((float) $this->latitude, (float) $this->longitude)
+                : null,
             'submitter'                => $this->whenLoaded('submitter', fn () => [
                 'id'        => $this->submitter->id,
                 'name'      => $this->submitter->name,

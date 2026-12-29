@@ -58,6 +58,9 @@ class ElectionResultResource extends JsonResource
                 'rejected_ballots'  => $this->rejected_ballots,
                 'total_votes_cast'  => $this->total_votes_cast,
             ],
+            // Empty when the stored figures are self-consistent. Any entry means
+            // this row must not be trusted as an authoritative result.
+            'integrity'          => $this->integrityViolations(),
             'reviewed_at'        => $this->reviewed_at?->toIso8601String(),
             'review_note'        => $this->review_note,
             'created_at'         => $this->created_at?->toIso8601String(),

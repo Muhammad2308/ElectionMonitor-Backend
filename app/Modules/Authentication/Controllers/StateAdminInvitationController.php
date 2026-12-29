@@ -54,7 +54,7 @@ class StateAdminInvitationController extends Controller
         });
 
         return response()->json([
-            'message' => 'Your email is verified and your State Administrator account is active. You can now sign in.',
+            'message' => 'Your email is verified and your State Master Administrator account is active. You can now sign in.',
             'email' => $result->email,
         ]);
     }

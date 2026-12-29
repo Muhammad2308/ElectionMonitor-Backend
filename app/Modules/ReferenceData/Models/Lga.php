@@ -6,7 +6,12 @@ use Illuminate\Database\Eloquent\Model;
 
 class Lga extends Model
 {
-    protected $fillable = ['state_id', 'name'];
+    protected $fillable = ['state_id', 'name', 'latitude', 'longitude', 'wiki_data_id'];
+
+    protected $casts = [
+        'latitude'  => 'float',
+        'longitude' => 'float',
+    ];
 
     public function state()
     {

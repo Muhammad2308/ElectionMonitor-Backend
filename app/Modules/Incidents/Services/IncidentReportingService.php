@@ -38,11 +38,20 @@ class IncidentReportingService
                 ->join('wards as w', 'w.id', '=', 'pu.ward_id')
                 ->where('pu.id', $data['polling_unit_id'])
                 ->value('w.lga_id');
+            // The admin who created and assigned this observer is always told about
+            // their incidents — including when they are an LGA admin for another LGA.
+            $assignerIds = DB::table('observer_assignments')
+                ->where('tenant_id', $user->tenant_id)
+                ->where('observer_id', $user->id)
+                ->whereNotNull('assigned_by')
+                ->distinct()
+                ->pluck('assigned_by')
+                ->all();
             $admins = User::query()
                 ->where('tenant_id', $user->tenant_id)
                 ->where('state_id', $user->state_id)
                 ->where('status', 'active')
-                ->where(function ($scope) use ($lgaId, $user) {
+                ->where(function ($scope) use ($lgaId, $user, $assignerIds) {
                     $scope->where('role_type', 'state_master_admin');
                     if ($lgaId !== null) {
                         $scope->orWhere(function ($lgaAdmins) use ($lgaId, $user) {
@@ -50,6 +59,9 @@ class IncidentReportingService
                                 $assignment->where('tenant_id', $user->tenant_id)->where('lga_id', $lgaId)->where('is_active', true);
                             });
                         });
+                    }
+                    if ($assignerIds !== []) {
+                        $scope->orWhereIn('id', $assignerIds);
                     }
                 })
                 ->get();

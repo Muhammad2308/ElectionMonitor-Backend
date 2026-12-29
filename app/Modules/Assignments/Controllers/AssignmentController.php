@@ -49,7 +49,8 @@ class AssignmentController extends Controller
             'New polling unit assignment',
             "You have a polling unit assignment awaiting your response at {$pollingUnit->name} ({$pollingUnit->pu_code}) for {$electionName} on {$electionDate}.",
             ['type' => 'assignment', 'assignment_id' => $assignmentId, 'polling_unit_id' => $pollingUnit->id, 'election_date' => $electionDate],
-            'high'
+            'high',
+            true
         );
     }
 
@@ -464,7 +465,8 @@ class AssignmentController extends Controller
                 'Polling unit assignment revoked',
                 "Your assignment to {$assignment->pollingUnit->name} ({$assignment->pollingUnit->pu_code}) for {$assignment->election_date->toDateString()} was revoked. Reason: {$data['reason']}",
                 ['type' => 'assignment_revoked', 'assignment_id' => $assignment->id],
-                'high'
+                'high',
+                true
             );
         });
 

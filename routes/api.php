@@ -23,8 +23,10 @@ use App\Modules\Inbox\Controllers\InboxController;
 use App\Modules\Elections\Controllers\ElectionScheduleController;
 use App\Modules\Elections\Controllers\ElectionBallotController;
 use App\Modules\Elections\Controllers\StateElectionController;
+use App\Modules\Elections\Controllers\StateElectionRegistrationController;
 use App\Modules\Elections\Controllers\SuperAdminElectionController;
 use App\Modules\Authentication\Controllers\StateAdminInvitationController;
+use App\Modules\Authentication\Controllers\StateScopeController;
 
 /*
 |--------------------------------------------------------------------------
@@ -43,11 +45,15 @@ Route::prefix('v1')->group(function () {
     Route::match(['get', 'post'], '/system/sync', [\App\Http\Controllers\SystemMaintenanceController::class, 'sync']);
 
     // ── Protected ────────────────────────────────────────────────────
-    Route::middleware(['auth:sanctum', 'device.bind', \App\Modules\Authentication\Middleware\SetPermissionsTeam::class])->group(function () {
+    Route::middleware(['auth:sanctum', 'device.bind', \App\Modules\Authentication\Middleware\SetPermissionsTeam::class, 'active.state'])->group(function () {
 
         // Auth
         Route::post('/auth/logout', [AuthController::class, 'logout']);
         Route::post('/auth/change-initial-password', [AuthController::class, 'changeInitialPassword']);
+
+        // Multi-state scope (which states a master admin may operate)
+        Route::get('/auth/state-scopes', [StateScopeController::class, 'index']);
+        Route::patch('/auth/state-scopes/active', [StateScopeController::class, 'setActive']);
 
         // Geography (state-scoped)
         Route::prefix('geography')->group(function () {
@@ -162,6 +168,7 @@ Route::prefix('v1')->group(function () {
 
         // Elections
         Route::get('/elections/upcoming', [ElectionScheduleController::class, 'upcoming']);
+        Route::get('/elections/history', [ElectionScheduleController::class, 'history']);
         Route::get('/elections/catalog', [SuperAdminElectionController::class, 'catalog']);
         Route::get('/elections/schedules', [SuperAdminElectionController::class, 'schedules']);
         Route::post('/elections/schedules', [SuperAdminElectionController::class, 'storeSchedule']);
@@ -179,6 +186,14 @@ Route::prefix('v1')->group(function () {
 
         // State elections (state master admin / state admin own their state's schedules)
         Route::prefix('state-elections')->group(function () {
+            // Self-registration: the state admin creates their own elections
+            // directly — no platform approval and no verify gate.
+            Route::get('/registration-options', [StateElectionRegistrationController::class, 'options']);
+            Route::post('/register', [StateElectionRegistrationController::class, 'register']);
+            Route::get('/registrations', [StateElectionRegistrationController::class, 'index']);
+            Route::patch('/registrations/{id}', [StateElectionRegistrationController::class, 'update']);
+            Route::delete('/registrations/{id}', [StateElectionRegistrationController::class, 'destroy']);
+
             Route::get('/schedules',  [StateElectionController::class, 'schedules']);
             Route::get('/{id}/scope', [StateElectionController::class, 'scope']);
             Route::post('/{id}/verify', [StateElectionController::class, 'verify']);

@@ -28,7 +28,7 @@ class StateAdminInvitationNotification extends Notification
         return (new MailMessage)
             ->subject('Invitation to administer ElectionWatch')
             ->greeting("Hello {$this->inviteeName},")
-            ->line("You have been invited as a State Administrator for {$this->stateName}, {$this->lgaName}.")
+            ->line("You have been invited as the State Master Administrator for {$this->stateName}. Your deployment is based in {$this->lgaName}.")
             ->line('Use the secure link below to verify your email and set your password. This invitation expires '.$this->expiresAt.'.')
             ->action('Accept invitation', $this->acceptanceUrl)
             ->line('If you were not expecting this invitation, you can ignore this email.');

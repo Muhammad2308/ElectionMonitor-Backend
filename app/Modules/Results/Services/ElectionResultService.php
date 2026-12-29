@@ -206,6 +206,16 @@ class ElectionResultService
             $locked = ElectionResult::query()->lockForUpdate()->findOrFail($result->id);
             $this->assertPending($locked);
 
+            // A row whose stored figures contradict each other must never be
+            // promoted to verified: it would silently corrupt the accumulated
+            // totals every dashboard reads.
+            $violations = $locked->integrityViolations();
+            if ($violations !== []) {
+                throw ValidationException::withMessages([
+                    'result' => $violations,
+                ]);
+            }
+
             $locked->status = ElectionResult::STATUS_VERIFIED;
             $locked->reviewed_by = $reviewer->id;
             $locked->reviewed_at = now();
@@ -254,7 +264,8 @@ class ElectionResultService
                 ? "The EC08 result for {$place} has been verified by {$reviewer->name}."
                 : "The EC08 result for {$place} was rejected by {$reviewer->name}: {$detail}",
             ['type' => 'election_result_' . $outcome, 'result_id' => $result->id],
-            $outcome === 'rejected' ? 'high' : 'normal'
+            $outcome === 'rejected' ? 'high' : 'normal',
+            true
         );
     }
 
@@ -286,7 +297,8 @@ class ElectionResultService
                 'EC08 result awaiting verification',
                 "{$submitter->name} uploaded an EC08 result for review.",
                 ['type' => 'election_result_submitted', 'result_id' => $result->id, 'polling_unit_id' => $result->polling_unit_id],
-                'high'
+                'high',
+                true
             );
         }
     }

@@ -57,6 +57,17 @@ return [
             'options' => extension_loaded('pdo_mysql') ? array_filter([
                 PDO::MYSQL_ATTR_SSL_CA => env('MYSQL_ATTR_SSL_CA'),
             ]) : [],
+
+            /*
+             * Used by the scheduled database backup (config/backup.php).
+             * `dump_binary_path` points at the DIRECTORY holding the mysqldump
+             * binary, and only needs setting when mysqldump is not on PATH for
+             * the user running the scheduler.
+             */
+            'dump' => array_filter([
+                'dump_binary_path' => env('DB_DUMP_BINARY_PATH'),
+                'timeout' => env('DB_DUMP_TIMEOUT', 300),
+            ]),
         ],
 
         'mariadb' => [
